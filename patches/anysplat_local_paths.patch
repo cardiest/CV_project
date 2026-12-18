@@ -1,0 +1,33 @@
+diff --git a/src/model/encoder/anysplat.py b/src/model/encoder/anysplat.py
+--- a/src/model/encoder/anysplat.py
++++ b/src/model/encoder/anysplat.py
+@@ -130,7 +130,7 @@
+ 
+     def __init__(self, cfg: EncoderAnySplatCfg) -> None:
+         super().__init__(cfg)
+-        model_full = VGGT.from_pretrained("facebook/VGGT-1B")
++        model_full = VGGT.from_pretrained(os.environ.get("VGGT_MODEL_DIR", "facebook/VGGT-1B"))
+         # model_full = VGGT()
+         self.aggregator = model_full.aggregator.to(torch.bfloat16)
+         self.freeze_backbone = cfg.freeze_backbone
+diff --git a/inference.py b/inference.py
+--- a/inference.py
++++ b/inference.py
+@@ -12,7 +12,7 @@
+ 
+ def main():
+     # Load the model from Hugging Face
+-    model = AnySplat.from_pretrained("lhjiang/anysplat")
++    model = AnySplat.from_pretrained(os.environ.get("ANYSPLAT_MODEL_DIR", "lhjiang/anysplat"))
+     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+     model = model.to(device)
+     model.eval()
+@@ -20,7 +20,7 @@
+         param.requires_grad = False
+     
+     # Load Images
+-    image_folder = "examples/vrnerf/riverview"
++    image_folder = os.environ.get("FRAMES_DIR", "examples/vrnerf/riverview")
+     images = sorted([os.path.join(image_folder, f) for f in os.listdir(image_folder) if f.lower().endswith(('.png', '.jpg', '.jpeg'))])
+     images = [process_image(img_path) for img_path in images]
+     images = torch.stack(images, dim=0).unsqueeze(0).to(device) # [1, K, 3, 448, 448]

@@ -1,0 +1,37 @@
+{
+  "project": "project6-anysplat",
+  "input": {
+    "video": "空教室.mp4",
+    "duration_seconds": 15.61,
+    "sampled_frames": 31,
+    "frame_rate_of_extraction": 2,
+    "model_input_shape": [1, 31, 3, 448, 448]
+  },
+  "model": {
+    "anysplat": "lhjiang/anysplat",
+    "vggt": "facebook/VGGT-1B",
+    "gpu": "NVIDIA GeForce RTX 4080 SUPER (32 GB)",
+    "gaussians_pixel_wise": 6221824,
+    "gaussians_after_voxelization": 4062946
+  },
+  "timing": {
+    "model_load_seconds": 40.6,
+    "inference_seconds": 3.68,
+    "peak_vram_gib": 13.25
+  },
+  "outputs": {
+    "ply_bytes": 276280745,
+    "ply_vertices": 4062946,
+    "rgb_video_seconds": 33.0,
+    "video_resolution": [448, 448],
+    "video_fps": 10,
+    "pose_extrinsic_shape": [1, 31, 4, 4],
+    "pose_intrinsic_shape": [1, 31, 3, 3]
+  },
+  "vram_by_frames": [
+    {"frames": 8, "inference_seconds": 1.23, "peak_gib": 6.65, "gaussians": 1199721},
+    {"frames": 16, "inference_seconds": 1.53, "peak_gib": 8.16, "gaussians": 1956044},
+    {"frames": 24, "inference_seconds": 2.34, "peak_gib": 10.88, "gaussians": 3049704},
+    {"frames": 31, "inference_seconds": 3.22, "peak_gib": 13.25, "gaussians": 4062946}
+  ]
+}

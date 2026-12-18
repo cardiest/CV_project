@@ -1,0 +1,31 @@
+# Python 3.10 environment for AnySplat inference.
+# PyTorch (2.2.0+cu121), xformers, torch_scatter and gsplat are installed by
+# scripts/setup_env.sh because they need CUDA-matched wheels.
+numpy==1.25.0
+tqdm
+omegaconf
+hydra-core
+jaxtyping
+beartype
+einops
+colorama
+scikit-image
+colorspacious
+matplotlib
+imageio
+timm
+dacite
+lpips
+e3nn
+plyfile
+tabulate
+svg.py
+scikit-video
+opencv-python
+Pillow
+huggingface_hub
+pydantic
+safetensors
+scipy
+lightning
+imageio-ffmpeg

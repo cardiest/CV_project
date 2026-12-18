@@ -1,0 +1,31 @@
+# Python / caches
+__pycache__/
+*.py[cod]
+.env
+configs/paths.env
+*.pem
+*key*
+
+# Environments and downloads
+envs/
+.cache/
+.tmp/
+wheels/
+tools/
+logs/
+models/
+data/
+
+# Data and large outputs
+frames/
+outputs/
+*.safetensors
+*.bin
+*.pt
+*.ply
+*.whl
+*.mp4
+
+# Keep small documentation samples
+!samples/*.mp4
+!samples/*.jpg
