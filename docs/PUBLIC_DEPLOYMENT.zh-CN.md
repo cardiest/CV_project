@@ -45,13 +45,24 @@ systemctl enable --now frps
 
 云服务器还需在实例入站规则中放行 TCP 7000 和 443。7000 的来源尽量限定为 GPU 电脑的公网出口 IP，443 允许预期的手机网络访问。腾讯云可参考 [CVM 安全组](https://cloud.tencent.com/document/product/213/112614) 或 [轻量应用服务器防火墙](https://cloud.tencent.com/document/product/1207/44577)。如有多台机器共享规则，请先核对影响范围。
 
-本机将令牌放在已忽略的 `data/frp.token`。在项目根目录另开一个 PowerShell，使用 [frpc.toml](../deploy/frpc.toml)。
+### Windows 客户端
+
+在本机用普通用户运行 frpc，与服务器保持相同版本。当前使用上游 [frpc 0.72.1](https://pkg.go.dev/github.com/fatedier/frp/cmd/frpc@v0.72.1) 命令行客户端，未配置开机自启。启动脚本使用以下三个本机文件。
+
+| 路径 | 用途 |
+| --- | --- |
+| `%LOCALAPPDATA%\Programs\frp\frpc.exe` | 本机受信任的客户端程序 |
+| `data/frp.server` | 单行中转服务器 IP 或主机名，不带协议和端口。设置了 `FRP_SERVER` 时使用环境变量 |
+| `data/frp.token` | 与服务器一致的隧道令牌，仅当前用户可读 |
+
+`data/` 不进入 Git。若安全软件告警，请核对来源和本机安全审核结果。仅当客户端获准运行后再启动。配置检查不会连接中转服务器。准备好正式证书并启动本机 HTTPS 服务后，在项目根目录另开一个 PowerShell，执行 [Start-Frpc.ps1](../deploy/Start-Frpc.ps1)。脚本在前台运行，按 Ctrl+C 断开隧道。
 
 ```powershell
-$env:FRP_SERVER = 'relay.example.com'
-frpc verify -c deploy/frpc.toml
-frpc -c deploy/frpc.toml
+./deploy/Start-Frpc.ps1 -VerifyOnly
+./deploy/Start-Frpc.ps1
 ```
+
+[frpc.toml](../deploy/frpc.toml) 将公网 TCP 443 转发到本机 `127.0.0.1:8443`。日志中应先出现 `login to server success`，再出现 `[mobile-3dgs] start proxy success`。首条表示令牌认证成功，第二条表示代理注册成功。还需经公网访问 HTTPS 页面来确认本机服务和证书可用。
 
 用手机移动网络打开 `https://实际域名/`。确认无证书告警，上传非敏感样片，等待两个档位保存完成，再关闭标签页、断网、重开同一地址从仓库切换档位。另一浏览器应看不到该任务。测试结束先停 frpc，确认本机队列清空后再停重建服务。
 
