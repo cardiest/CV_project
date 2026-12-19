@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import type { ViewerHandle } from '@playcanvas/supersplat-viewer/viewer'
 import { defaultSettings, type CameraPose } from '@playcanvas/supersplat-viewer/settings'
 import '@playcanvas/supersplat-viewer/viewer.css'
@@ -7,6 +7,7 @@ import { readCamera } from './camera'
 import type { Profile } from './classroom'
 
 const props = defineProps<{ initial: CameraPose }>()
+const mode = defineModel<'fly' | 'orbit'>('mode', { required: true })
 const emit = defineEmits<{ lost: [] }>()
 // Fetch the engine alongside the first SOG, after mounting the page controls.
 const engine = import('@playcanvas/supersplat-viewer/viewer')
@@ -16,6 +17,10 @@ let viewer: ViewerHandle | undefined
 let objectUrl = ''
 let disposed = false
 let cancelWait: (() => void) | undefined
+
+watch(mode, value => {
+  if (viewer?.state.loaded && viewer.state.cameraMode !== value) viewer.state.cameraMode = value
+})
 
 function snapshot() {
   return viewer?.state.loaded ? readCamera(viewer, props.initial) : undefined
@@ -112,7 +117,13 @@ async function show(profile: Profile, data: Blob, camera: CameraPose) {
       }
     }, { once: true })
     await firstFrame(handle)
-    handle.state.cameraMode = 'orbit'
+    // In fly mode pinch translates along the view direction. It can pass
+    // the original orbit target without shrinking the two-finger pan scale.
+    handle.state.gamingControls = false
+    handle.state.cameraMode = mode.value
+    handle.events.on('cameraMode:changed', (value: string) => {
+      if (viewer === handle && (value === 'fly' || value === 'orbit')) mode.value = value
+    })
     cover.value = ''
   } catch (error) {
     release()

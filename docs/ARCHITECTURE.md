@@ -2,7 +2,7 @@
 
 [Mobile client](MOBILE_ARCHITECTURE.md) · [Chinese engineering notes](ARCHITECTURE.zh-CN.md) · [Existing pipeline](../README.md) · [Recorded metrics](../results/metrics.json)
 
-> **Status** | Offline reconstruction and the [Vue viewer](../web/README.md) with both classroom SOGs work in desktop Chrome with touch emulation. Capture, upload, job automation and phone validation remain planned work.
+> **Status** | The [web client](../web/README.md) and [local service](../server/README.md) have run the classroom upload through extraction, AnySplat, compression and interactive viewing in desktop Chrome. Native camera behavior and phone performance still need device checks.
 
 **Capture once, upload once, then explore the downloaded scene on the phone.** The phone records a video and renders the result. The server estimates camera poses and reconstructs a 3D Gaussian scene. Once the scene has loaded, the phone GPU draws each new view without a network request.
 
@@ -86,11 +86,12 @@ sequenceDiagram
     end
 ```
 
-### Three screens on the phone
+### Mobile screens
 
 1. **Capture** offers the rear camera and a gallery picker. Guide the user to move slowly, maintain overlap and center the subject. Preview the clip and confirm upload. Start with MP4/H.264, the format used for the classroom run, and explain unsupported codecs.
 2. **Processing** shows actual byte progress during upload, then the server stage and elapsed time. Store `job_id` to resume polling after a refresh or when the tab returns to the foreground. Retry only interrupted requests.
-3. **Viewer** reads the manifest and fetches only the light profile by default. Open at a valid camera on the recorded path. Support one-finger rotation, two-finger pan, pinch zoom and reset. Preserve the camera across quality changes and release the previous model's GPU resources.
+3. **Viewer** reads the manifest and loads the light profile at a recorded camera pose. Fly mode supports one-finger look, two-finger pan and pinch to move. Users can switch to orbit or reset. Preserve the camera and mode across quality changes and release the previous model's GPU resources.
+4. **Library** saves job records by ID in the browser and syncs the current session’s history on entry. Filter by state, reopen progress or go directly to the viewer.
 
 Mount [SuperSplat Viewer](https://developer.playcanvas.com/user-manual/supersplat/developers/viewer-api/) inside a Vue component with `createViewer`. Use WebGL2 for the initial local renderer. Open the light scene when available and download the detailed model only on selection. See the [mobile design](MOBILE_ARCHITECTURE.md) for capture, progress, component lifetime and switching recovery.
 
@@ -182,6 +183,8 @@ Prefix all relative routes with `/api/v1`. Each job belongs to the browser sessi
 
 | Method and path | Request and response |
 | --- | --- |
+| `GET /session` | Establish the browser session before POST and return `204`. The same session can retry even if the first upload response was lost |
+| `GET /jobs` | Return job summaries for this session, newest first. Include `created_ms`, `elapsed_ms`, state and available manifest revision. Return an empty list without a session |
 | `POST /jobs` | Send multipart field `video` and an `Idempotency-Key` header. After storing the input and queuing the job, return `202` and `{"job_id":"j_72ad","state":"queued"}` |
 | `GET /jobs/{id}` | Return `job_id`, `state`, `updated_at`, `elapsed_ms` and optional `queue_position` and `progress`. Include `manifest_url` and `manifest_revision` once available, `warning` for partial failure or `error.code` and `error.message` on failure |
 | `GET /jobs/{id}/manifest.json` | Return `409` before first publication, then the Section 4 JSON. Use `Cache-Control: no-store` for job status and manifest responses |
@@ -199,7 +202,7 @@ Normal progression follows `queued → extracting → reconstructing → packing
 
 ## 6. Repository layout and deployment
 
-This is the target structure. `web/`, `server/`, `pipeline/` and `data/` are proposed additions. Retain the existing command-line scripts to reproduce experiments separately.
+This is the target structure. The local implementation runs a serial worker in `server/pipeline.py`. It uses `data/jobs/` for SQLite, uploads and published models, and a temporary directory for extracted frames, PLYs and poses. HTTPS deployment, timed cleanup and storage quotas remain planned work.
 
 ```text
 CV_project/

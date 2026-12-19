@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import {
   CircleHelp, Maximize, Minimize, Minus, Plus, RotateCcw, X, LoaderCircle,
-  Mouse, Hand, Orbit, Move, ZoomIn, Scan, AlertCircle, Eye, EyeOff,
+  Mouse, Hand, Orbit, Move, ZoomIn, Scan, AlertCircle, Eye, EyeOff, ArrowLeft, Navigation,
 } from '@lucide/vue'
 import type { Scene } from './classroom'
 import SplatViewer from './SplatViewer.vue'
@@ -10,15 +10,20 @@ import ProfilePicker from './ProfilePicker.vue'
 import { useProfile } from './useProfile'
 import { text as t, chinese } from './text'
 
-const { scene } = defineProps<{ scene: Scene }>()
+const { scene } = defineProps<{ scene: Scene, back: string, packing?: boolean, disconnected?: boolean }>()
+defineEmits<{ reconnect: [] }>()
 const { viewer, phase, progress, active, pending, canMove, select, lost, cancel, error, retry, reset } = useProfile(scene)
 const help = ref<HTMLDialogElement>()
 const full = ref(false)
 const canFullscreen = ref(document.fullscreenEnabled)
 const touch = window.matchMedia('(pointer: coarse)').matches
 const hints = touch ? t.touchHints : t.mouseHints
-const summary = touch ? t.touchSummary : t.mouseSummary
-const actions = [t.orbit, t.pan, t.zoom, t.focus]
+const mode = ref<'fly' | 'orbit'>('fly')
+const flying = computed(() => mode.value === 'fly')
+const summary = computed(() => flying.value
+  ? (touch ? t.flyTouch : t.flyMouse)
+  : (touch ? t.touchSummary : t.mouseSummary))
+const actions = computed(() => flying.value ? t.flyActions : [t.orbit, t.pan, t.zoom, t.focus])
 const icons = [Orbit, Move, ZoomIn, Scan]
 const working = computed(() => phase.value !== 'failed' && phase.value !== 'ready')
 const status = computed(() => {
@@ -58,12 +63,12 @@ onBeforeUnmount(() => document.removeEventListener('fullscreenchange', syncFulls
 
 <template>
   <main class="viewer" :class="{ immersive: !canFullscreen && full, blocked: !canMove }">
-    <SplatViewer ref="viewer" :initial="scene.camera" @lost="lost" />
+    <SplatViewer ref="viewer" v-model:mode="mode" :initial="scene.camera" @lost="lost" />
     <div class="scrim"></div>
 
     <header>
       <div class="brand">
-        <img src="/mark.svg" width="36" height="40" alt="" />
+        <RouterLink class="glass icon-button" :to="back" :aria-label="chinese ? '返回' : 'Back'"><ArrowLeft /></RouterLink>
         <div>
           <h1>{{ scene.name }}</h1>
           <span>3DGS VIEWER</span>
@@ -80,6 +85,12 @@ onBeforeUnmount(() => document.removeEventListener('fullscreenchange', syncFulls
     </header>
 
     <aside v-if="active" class="navigation">
+      <button class="glass mode-switch" :data-mode="mode" :disabled="!canMove"
+        :title="flying ? t.toOrbit : t.toFly" :aria-label="flying ? t.toOrbit : t.toFly"
+        @click="mode = flying ? 'orbit' : 'fly'">
+        <component :is="flying ? Navigation : Orbit" />
+        <span>{{ flying ? t.fly : t.orbitMode }}</span>
+      </button>
       <div class="zoom glass">
         <button :disabled="!canMove" :aria-label="t.plus" :title="t.plus" @click="viewer?.zoom(-120)"><Plus /></button>
         <button :disabled="!canMove" :aria-label="t.minus" :title="t.minus" @click="viewer?.zoom(120)"><Minus /></button>
@@ -90,6 +101,9 @@ onBeforeUnmount(() => document.removeEventListener('fullscreenchange', syncFulls
     </aside>
 
     <div class="feedback" :class="{ central: !active }" aria-live="polite">
+      <button v-if="disconnected && active && !working && !error" class="message glass" @click="$emit('reconnect')">
+        {{ chinese ? '进度更新中断，点击重连' : 'Status offline. Reconnect' }}
+      </button>
       <div v-if="working" class="message glass" role="status">
         <LoaderCircle class="spin" />
         <span>{{ status }}</span>
@@ -108,7 +122,7 @@ onBeforeUnmount(() => document.removeEventListener('fullscreenchange', syncFulls
       </div>
       <ProfilePicker
         :profiles="scene.profiles" :active="active" :pending="pending"
-        :disabled="working && phase !== 'download'" @select="select"
+        :disabled="working && phase !== 'download'" :packing="packing" @select="select"
       />
     </footer>
 
@@ -122,6 +136,7 @@ onBeforeUnmount(() => document.removeEventListener('fullscreenchange', syncFulls
           <component :is="icons[i]" />
           <span>{{ action }}</span><span>{{ hints[i] }}</span>
         </div>
+        <p>{{ t.modeHint }}</p>
         <p>{{ t.switchHint }}</p>
       </section>
     </dialog>

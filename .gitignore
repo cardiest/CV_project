@@ -34,3 +34,4 @@ outputs/
 /web/node_modules/
 /web/dist/
 /web/test-results/
+/server/node_modules/

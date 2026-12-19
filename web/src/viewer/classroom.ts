@@ -1,6 +1,11 @@
-import lite from '../../../outputs/mobile-viewer-preview/classroom-250k.sog?url'
-import quality from '../../../outputs/mobile-viewer-preview/classroom-1m.sog?url'
 import type { CameraPose } from '@playcanvas/supersplat-viewer/settings'
+
+// A clean checkout can capture and view new jobs without the ignored demo files.
+const samples = import.meta.glob<string>('../../../outputs/mobile-viewer-preview/classroom-{250k,1m}.sog', {
+  eager: true, query: '?url', import: 'default',
+})
+const lite = samples['../../../outputs/mobile-viewer-preview/classroom-250k.sog']
+const quality = samples['../../../outputs/mobile-viewer-preview/classroom-1m.sog']
 
 export interface Profile {
   id: 'lite' | 'quality'

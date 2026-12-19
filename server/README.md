@@ -1,0 +1,84 @@
+# Local reconstruction service
+
+The [mobile client](../web/README.md) proxies requests to this service. Use
+one Uvicorn process. A single background thread runs each job in turn and
+launches the existing AnySplat script in its own process. Requests, job status
+and published scene metadata are stored in SQLite.
+
+## Start
+
+Use the repository's working AnySplat Python environment with both weight
+directories, the patched AnySplat checkout, CUDA and Node.js on PATH.
+The Python executable running Uvicorn also runs inference. On this Windows
+checkout the source is under `tools/AnySplat`. Otherwise the existing
+`ANYSPLAT_DIR` or `AnySplat` at the repository root is used.
+Large scenes need a WebGPU adapter for adaptive decimation. Encoding uses
+the CPU. Run these commands from the repository root.
+
+```powershell
+npm ci --prefix server
+./envs/anysplat/Scripts/python.exe -m pip install -r server/requirements.txt
+npm ci --prefix web
+npm run build --prefix web
+./envs/anysplat/Scripts/python.exe -m server.preview --host 0.0.0.0
+```
+
+On Linux use `envs/anysplat/bin/python` for both Python commands. To check
+available adapters use `node server/node_modules/@playcanvas/splat-transform/bin/cli.mjs --list-gpus`.
+On trusted networks `server.preview` serves the built site and API directly
+on port 4173, with no intermediate TCP connection on each request. It also
+binds 127.0.0.1:8016 for Vite development. Use `--api-port 0` to disable
+the extra listener. Run only one process against a given jobs directory.
+For API-only development start `python -m uvicorn server.app:app --host
+127.0.0.1 --port 8016 --timeout-keep-alive 25` and run Vite separately.
+Use HTTPS with same-origin routing for deployment. Preserve the public Host
+and scheme at the reverse proxy.
+
+## Behavior and limits
+
+- `GET /api/v1/session` establishes an HttpOnly session cookie before POST.
+  The cookie is Secure over HTTPS. A repeated upload under the same session
+  and idempotency key reuses the original job if the bytes match.
+- `GET /api/v1/jobs` lists the current session's jobs, newest first.
+  Calling this endpoint with an existing cookie or establishing a session
+  sets a 90-day cookie lifetime. This does not set an expiry on job files.
+- During development Vite reuses upstream connections. The rotating
+  `data/jobs/access.log` records the server time, route, job ID, poll ID,
+  response code and milliseconds until response headers. Match the poll ID
+  to the client's connection log. Status and manifest share an ID in a poll.
+  An absent entry may indicate a failure before reaching the API. A 200
+  response does not guarantee the client received every byte.
+- To diagnose a slow upload, look up the 16-character ID from the phone
+  in the same log. Each attempt has a unique ID, separate from the secret
+  used to deduplicate retries. The server records arrival, first bytes,
+  five-second progress, idle time, body completion or disconnect, copy and
+  validation times and the final outcome. The body count includes multipart
+  headers. Neither the filename, video contents, session cookie nor retry key
+  appears in the log. A stall before body completion and a long validation
+  require different investigations. The log rotates at 2 MB with two backups.
+- `POST /api/v1/jobs` expects a multipart `video` and `Idempotency-Key`.
+  MP4/MOV, H.264 or HEVC, 1–60 seconds, up to 4096 × 2160 pixels and
+  200 MiB. The API checks the stream with FFmpeg, saves the uploaded file
+  and sends 202 after queueing. Up to four jobs can wait.
+- `GET /api/v1/jobs/{id}` returns state and elapsed time. The worker extracts
+  frames at 2 FPS and samples up to `JOB_FRAMES` (default 31). Set this to
+  16 before launch for a smaller memory budget. Compression runs in order
+  from one reconstruction, first 250k then 1M. Only validated SOGs become
+  accessible. The status links to the current manifest. A failed second pass
+  preserves Lite. See [the contract](../docs/ARCHITECTURE.md).
+- Runtime files stay under `data/jobs/` (override with `JOBS_DIR`). Temporary
+  frames, PLYs and poses are released after processing. Uploaded videos,
+  logs, SQLite metadata and published SOGs remain on disk until removed by
+  the operator. Use trusted networks and test footage. This local service
+  has no user accounts, automatic retention or storage quota.
+- On startup queued jobs resume. Interrupted jobs with a published Lite
+  keep that result. Other interrupted work reports a failure. Stop the
+  process before maintaining its data directory.
+
+## Check the API
+
+With `httpx` installed in the same environment, run
+`python -m unittest server.test_api` from the repository root. The test uses
+a temporary database, the sample clip and a stub queue. It checks input
+validation, duplicate submission, manifest publication, partial failure
+and access across sessions without starting an inference job.

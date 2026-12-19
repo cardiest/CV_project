@@ -68,7 +68,7 @@ button:focus-visible { outline: 3px solid white; outline-offset: 1px; }
   backdrop-filter: blur(18px);
   box-shadow: 0 5px 16px #0002, inset 0 1px #ffffff08;
 }
-header {
+.viewer header {
   position: absolute;
   inset: calc(env(safe-area-inset-top) + var(--edge)) var(--right) auto calc(env(safe-area-inset-left) + var(--edge));
   display: flex;
@@ -99,8 +99,10 @@ h1 { font-size: 24px; line-height: 1.18; font-weight: 750; letter-spacing: -.04e
 .zoom::before { content: ''; position: absolute; top: 50%; left: 10px; right: 10px; height: 1px; background: #fff3; }
 .zoom .lucide { width: 23px; height: 23px; }
 .navigation button:disabled { color: #fffa; }
+.mode-switch { flex-direction: column; gap: 3px; min-height: 54px; font-size: 11px; font-weight: 700; }
+.mode-switch .lucide { width: 18px; height: 18px; color: var(--lime); }
 
-footer, .feedback {
+.viewer footer, .feedback {
   position: absolute;
   left: 50%;
   bottom: var(--bottom);
@@ -209,12 +211,13 @@ h2 { font-size: 20px; }
 }
 @media (max-height: 500px) {
   :root { --edge: 12px; }
-  footer { max-width: 340px; }
+  .viewer footer { max-width: 340px; }
   .profile { height: 50px; }
   .profile strong { font-size: 14px; }
   .profile-label { gap: 0; }
   .hints { display: none; }
   .feedback { bottom: calc(var(--bottom) + 74px); }
+  .navigation { top: calc(50% + 16px); gap: 6px; }
 }
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }

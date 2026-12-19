@@ -3,7 +3,7 @@
 > **课程**：计算机视觉（2026 秋）
 > **选题**：6 — 3D Gaussian Splatting on Mobile Devices
 > **指导学长**：李林飞（Linfei Li）
-> **当前状态**　已完成教室视频重建、SOG 压缩和 [Vue 3DGS 查看页](web/README.md)。两档教室模型已通过桌面 Chrome 触屏模拟测试。相机采集、上传、任务服务和真机验收待完成。
+> **当前状态**　[手机 Web 应用](web/README.md)已接入系统相机入口、选片预览、上传、任务进度和双档 3DGS 查看。桌面 Chrome 已实传教室视频并完成本机 GPU 重建。手机原生相机唤起和真机性能待验收。
 > **设计文档**　[手机端架构](docs/MOBILE_ARCHITECTURE.zh-CN.md) · [项目总架构](docs/ARCHITECTURE.zh-CN.md) · [Mobile architecture](docs/MOBILE_ARCHITECTURE.md)
 > **语言说明**：本文件为中文技术文档，课程最终提交的代码、注释、PPT 和报告需按页面要求使用英文。
 > **安全说明**：本文件不包含任何 SSH 密码、密钥或 API token；所有路径均为工程路径。
@@ -340,9 +340,11 @@ frames/classroom/depth.mp4   33.00 s, 448x448, 10 fps
    - 用支持 3DGS PLY 的查看器打开，例如 SuperSplat（<https://superspl.at/editor>）、antimatter15/splat（<https://antimatter15.com/splat/>）或原版 3DGS 的 SIBR viewer；
    - 当前 PLY 有 406 万个高斯、约 264 MB，浏览器里可能较卡顿，可先做剪枝/降采样。
 3. **交互式 3DGS 查看页**
-   - 在 `web/` 下运行 `npm ci` 和 `npm run dev`，打开终端显示的地址。开发和打包都需要本机 `outputs/mobile-viewer-preview/` 中的两份教室 SOG。详见[启动与手机访问](web/README.md)。
+   - [启动 FastAPI 和网页](web/README.md) 后，首页可拍摄或选片。确认上传后显示已发送字节和百分比，服务器确认后进入任务页。抽帧、重建、打包分别显示，轻量版一发布即可打开。
+   - 若本机有 `outputs/mobile-viewer-preview/` 中的两份教室 SOG，可在首页直接打开教室示例。示例独立于新任务的重建结果。
    - 默认加载轻量版（25 万个高斯，3.09 MB）。点底部的高清版（100 万个高斯，11.82 MB）可在同一视角对比。两档均加载后，在当前页面断网仍可切换、旋转、缩放和复位。
-   - 单指旋转、双指平移、捏合缩放、轻点聚焦。右侧回转箭头恢复初始视角。真机流畅度与内存占用待测，详见[手机端架构](docs/MOBILE_ARCHITECTURE.zh-CN.md)。
+   - 首页或进度页打开“任务仓库”，可查看本机保存的任务记录，按状态筛选并继续查看。旧任务需原浏览器会话仍有效才能从服务器补回。进度页的“连接记录”可与 `data/jobs/access.log` 里的请求编号对应。
+   - 默认自由漫游。单指转向、双指平移、捏合进退，可以穿过原焦点。点右侧“自由”可切换至环绕模式，回转箭头恢复初始视角。真机流畅度与内存占用待测，详见[手机端架构](docs/MOBILE_ARCHITECTURE.zh-CN.md)。
 
 ---
 
@@ -586,6 +588,7 @@ project6-anysplat/
 ├── .gitignore
 ├── configs/paths.example.env
 ├── web/                         # Vue 3 + SuperSplat Viewer
+├── server/                      # FastAPI + SQLite + single GPU worker
 ├── scripts/
 │   ├── clone_anysplat.sh
 │   ├── setup_env.sh
@@ -698,9 +701,9 @@ $WORKDIR/
 
 ### 4.5 下一步（尚未完成）
 
-1. **服务端打包**。将 AnySplat 导出的 PLY 标准化，接入 SplatTransform，先发布轻量版，再生成高清版。
-2. **采集与进度**。在手机上调用系统相机拍摄或选片，显示真实上传进度与服务器处理阶段。
-3. **手机查看器**。接入任务清单，在 Android 真机上验证切档、离线操作和内存占用。
+1. **服务端部署**。配置 HTTPS、任务保留期限和磁盘限额，补充中断后的分档续做。
+2. **采集与进度**。在 Android 真机上验证相机录制、取消、弱网上传和后台恢复。
+3. **手机查看器**。在 Android 真机上验证切档、离线操作和内存占用。
 4. **指标**：模型体积、加载时间、手机 FPS、峰值内存；与原始渲染的 PSNR/SSIM/LPIPS；
 5. **采集改进**：教室拍两圈（高/低各一圈），覆盖更完整；关窗帘、锁曝光。
 

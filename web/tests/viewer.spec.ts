@@ -42,6 +42,34 @@ async function gesture(page: Page, action: 'orbit' | 'pan' | 'pinch') {
   await page.waitForTimeout(1200)
 }
 
+test('free flight passes the original focus, keeps touch pan and survives a profile switch', async ({ page }) => {
+  await page.goto('/jobs/classroom/view')
+  await ready(page, 'lite')
+  const mode = page.locator('.mode-switch')
+  await expect(mode).toHaveAttribute('data-mode', 'fly')
+  const start = await camera(page)
+  const axis = start.target.map((n, i) => n - start.position[i])
+  const depth = (pose: CameraPose) => axis.reduce((sum, n, i) =>
+    sum + n * (pose.position[i] - start.position[i]), 0) / axis.reduce((sum, n) => sum + n * n, 0)
+  await gesture(page, 'pinch')
+  expect(depth(await camera(page))).toBeGreaterThan(0.01)
+  for (let i = 0; i < 16; i++) await page.getByRole('button', { name: '放大' }).tap()
+  await expect.poll(async () => depth(await camera(page))).toBeGreaterThan(1.1)
+  await page.waitForTimeout(1200)
+  const near = await camera(page)
+  await gesture(page, 'pan')
+  const panned = await camera(page)
+  expect(Math.hypot(...panned.position.map((n, i) => n - near.position[i]))).toBeGreaterThan(0.01)
+  expect(Math.abs(depth(panned) - depth(near))).toBeLessThan(0.01)
+  await profile(page, 'quality').tap()
+  await ready(page, 'quality')
+  await expect(mode).toHaveAttribute('data-mode', 'fly')
+  expect(drift(panned, await camera(page))).toBeLessThan(1e-4)
+  await mode.tap()
+  await expect(mode).toHaveAttribute('data-mode', 'orbit')
+  expect(drift(panned, await camera(page))).toBeLessThan(1e-4)
+})
+
 test('touch orbit, pan and pinch, ten switches, offline interaction and reset', async ({ page, context }) => {
   const requests: string[] = []
   const errors: string[] = []
@@ -49,9 +77,11 @@ test('touch orbit, pan and pinch, ten switches, offline interaction and reset', 
     if (r.url().endsWith('.sog')) requests.push(r.url().split('/').pop()!)
   })
   page.on('pageerror', e => errors.push(e.message))
-  await page.goto('/')
+  await page.goto('/jobs/classroom/view')
   await ready(page, 'lite')
   expect(requests).toEqual(['classroom-250k.sog'])
+  await page.locator('.mode-switch').tap()
+  await expect(page.locator('.mode-switch')).toHaveAttribute('data-mode', 'orbit')
   const initial = await camera(page)
   await gesture(page, 'orbit')
   const rotated = await camera(page)
@@ -69,6 +99,7 @@ test('touch orbit, pan and pinch, ten switches, offline interaction and reset', 
     const id = i % 2 ? 'lite' : 'quality'
     await profile(page, id).tap()
     await ready(page, id)
+    await expect(page.locator('.mode-switch')).toHaveAttribute('data-mode', 'orbit')
     const delta = drift(moved, await camera(page))
     maxDrift = Math.max(maxDrift, delta)
     expect(delta).toBeLessThan(1e-4)
@@ -127,7 +158,7 @@ test('failed and cancelled downloads leave Lite active, retry keeps the latest c
 })
 
 test('decode failure restores the original camera and keeps exactly one working canvas', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/jobs/classroom/view')
   await ready(page, 'lite')
   await gesture(page, 'orbit')
   const before = await camera(page)
@@ -142,7 +173,7 @@ test('decode failure restores the original camera and keeps exactly one working 
 })
 
 test('a lost WebGL context can be released and restarted offline', async ({ page, context }) => {
-  await page.goto('/')
+  await page.goto('/jobs/classroom/view')
   await ready(page, 'lite')
   await context.setOffline(true)
   await page.locator('.stage canvas').evaluate(canvas => {
@@ -158,7 +189,7 @@ test('a lost WebGL context can be released and restarted offline', async ({ page
 test.describe('small screens', () => {
   test.use({ locale: 'en-US', viewport: { width: 320, height: 568 } })
   test('keeps both profiles accessible in portrait and landscape', async ({ page }) => {
-    await page.goto('/')
+    await page.goto('/jobs/classroom/view')
     await ready(page, 'lite')
     for (const [width, height] of [[320, 568], [568, 320]]) {
       await page.setViewportSize({ width, height })

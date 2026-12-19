@@ -18,6 +18,7 @@ export default defineConfig({
   },
   webServer: {
     command: 'npm run dev -- --host 127.0.0.1 --port 5182 --strictPort',
+    env: { JOBS_API: 'http://127.0.0.1:5183', PLAYWRIGHT_TEST: '1' },
     url: baseURL,
   },
 })

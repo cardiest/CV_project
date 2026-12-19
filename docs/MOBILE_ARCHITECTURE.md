@@ -4,25 +4,28 @@
 
 > **Design decision** | Serve the first release over HTTPS. Embed SuperSplat Viewer directly in a Vue component. The server runs AnySplat and SplatTransform. The phone handles capture, transfer and local rendering. An Android APK is optional.
 
-> **Implemented** | The [viewer](../web/README.md) opens the two local classroom SOGs using the scene defined in `classroom.ts`. Capture, progress and fetching a manifest by job ID remain planned work.
+> **Implemented** | The [web client](../web/README.md) offers capture, selection and preview. After confirmation, it establishes a session through `GET /api/v1/session` and uploads to the [job API](../server/README.md). Progress and viewing share one status query loop. The classroom demo lives at `/jobs/classroom/view`. New jobs use their own manifests.
 
 The user records a clip, reviews it and confirms the upload. The page reports upload progress, followed by server processing stages. As soon as the light model is ready, the user can open the scene. Once the detailed model is available, switching profiles **at the same viewpoint** reveals changes in desk edges, walls and distant details.
 
-## 1. Three screens for one reconstruction
+## 1. Mobile screens
 
 | Route | What the user sees | Actions |
 | --- | --- | --- |
 | Capture `/` | Capture tips, camera and gallery actions, followed by a local preview with duration and size | Record, select, retake, upload or cancel transfer |
 | Progress `/jobs/:id` | Queue → frame extraction → reconstruction → compression. Highlight the current step, elapsed time and any failure | Open the light scene as soon as available or return later |
-| Viewer `/jobs/:id/view` | Full available canvas, light / high quality selector, reset and back. Show active Gaussian count and file size | Rotate with one finger, pan with two, pinch to zoom, compare and reset |
+| Library `/library` | Local jobs, newest first, with capture name or scene ID, status and elapsed time | Filter by state, return to progress or open a scene |
+| Viewer `/jobs/:id/view` | Full available canvas, light / high quality selector, reset and back. Show active Gaussian count and file size | Look with one finger, pan with two, pinch to move, toggle Fly or Orbit, compare and reset |
 
-Keep camera and gallery actions on the first screen. Show a resume action when a job is pending. Preview and upload share this screen until the API returns `202`. Load the viewer route on demand. Update the canvas dimensions and safe-area insets on orientation changes and keep buttons outside the gesture region.
+Link to the library from the capture and progress screens. Show a resume action for the current tab’s job. Preview and upload share this screen until the API returns `202`. Load the viewer route on demand. Update the canvas dimensions and safe-area insets on orientation changes and keep buttons outside the gesture region.
 
 ```mermaid
 flowchart TB
     subgraph Phone["Phone · Vue 3"]
         C["CaptureView · Record or choose"] --> U["useUpload · Preview and upload"]
         U -->|202 + job_id| J["JobView · Stage and elapsed time"]
+        C --> L["LibraryView · Local history"]
+        L -->|Resume or view| J
         J -->|First manifest| V["ViewerView · Profile selector"]
         V --> S["SplatViewer.vue · One canvas"]
         S --> G["PlayCanvas · WebGL2"]
@@ -36,6 +39,7 @@ flowchart TB
     end
     U -->|POST video| A
     J <-->|Poll job| A
+    L <-->|GET jobs for this session| A
     V <-->|Poll while packing| A
     V <-->|Manifest and selected SOG| A
 ```
@@ -46,24 +50,25 @@ flowchart TB
 | --- | --- | --- |
 | App | Vue 3, TypeScript, Vite, Vue Router | Load capture immediately and [split the viewer route](https://vuejs.org/guide/best-practices/performance.html#code-splitting). Serve the SPA entry on route refresh |
 | UI | Vant 4, CSS | Import only the buttons, progress bars, feedback and overlays in use. Preview with `<video controls playsinline>` |
-| Network and state | Axios, Pinia | One same-origin client and one current-job store. Poll over HTTP |
+| Network and state | Axios, Pinia | Same-origin client, separate current-job and library stores. Reuse TCP connections for HTTP polls |
 | 3DGS | `@playcanvas/supersplat-viewer` + `playcanvas` | `SplatViewer.vue` owns one WebGL2 canvas and uses the viewer's camera controls. Load the engine and stylesheet only on the viewer route |
 | Server | FastAPI, AnySplat, SplatTransform | Produce SOG v3 files at different Gaussian budgets from one reconstruction. Keep PLY, weights and compression tools off the phone |
 
 ```text
 web/src/
 ├── router.ts
-├── api/           jobs.ts, contracts.ts
-├── stores/        job.ts
+├── api/           jobs.ts
+├── stores/        job.ts, library.ts
 ├── capture/       CaptureView.vue, useCapture.ts, useUpload.ts
-├── jobs/          JobView.vue, JobProgress.vue, useJobStatus.ts
+├── jobs/          JobView.vue, LibraryView.vue, useJobStatus.ts
 └── viewer/        ViewerView.vue, ProfilePicker.vue, SplatViewer.vue,
                    useProfile.ts, camera.ts
 ```
 
-- **Shared state** holds the job ID, stage, progress, manifest revision, available profiles and errors. Persist only the recovery ID in `sessionStorage`. On refresh query the server in the same session.
+- **Job recovery** stores the current tab’s ID in `sessionStorage`. Save one `localStorage` entry under `splatcam.job.v1.<id>` per accepted job with file name, size, creation time, state, elapsed time and revision. Write on `202` and update on status polls. Keep entries in memory if storage is unavailable.
+- **Library** shows local entries first. Merge previous jobs from the same session by ID via `GET /api/v1/jobs`, using a scene ID for missing names. Sync every five seconds while visible with active jobs. On failure retain local entries and retry after 15 seconds. Downloads require a valid session even when local history remains. Clearing site data removes both history and the session.
 - **Page resources** stay with the modules that release them. Keep the video `File`, preview URL, compressed model `Blob`, request controllers and viewer handle in component or composable scope, outside deep reactive state.
-- **First release** covers the current job and its result. Model libraries, persistent offline caches, resumable background transfers, PWA installation and APK packaging can follow later.
+- **Storage scope** covers task metadata. Video and SOG files stay on the server with a temporary page cache for models. Background resumable transfers, PWA installation and APK packaging can follow later.
 
 ## 3. Camera capture and upload
 
@@ -87,10 +92,13 @@ Connect two visible buttons to these inputs. The first requests the rear camera 
 1. After confirmation, use the Axios XHR adapter to send `POST /api/v1/jobs` with a `FormData` field named `video`. Let the browser set the multipart boundary. Generate an `Idempotency-Key` for each selection and reuse it for retries of that submission.
 2. Display transferred request bytes and the percentage from `loaded / total` in [onUploadProgress](https://axios-http.com/docs/req_config). If the total is unknown, show bytes only. At 100%, indicate that the server still needs to acknowledge the request. Start job tracking after receiving the ID.
 3. Prevent duplicate submissions and allow cancellation through `AbortController`. The server may already have accepted the request when the client aborts. Reuse the original key on retry. A refresh before receiving an ID requires file selection again. The first release does not resume partial byte transfers.
+4. Show the estimated transfer rate. After eight seconds without progress, display the stall duration and `X-Upload-Id`. After 60 seconds without progress or confirmation stop waiting and retain the clip. Each retry gets its own upload ID and retains the original submission key. Match upload IDs with `data/jobs/access.log` to check arrival, received bytes, completion or disconnect, copy, validation and queueing.
 
 ## 4. Server progress and early viewing
 
-Share `useJobStatus` between the progress and viewer screens. Keep one poller per job. Call `GET /api/v1/jobs/{id}` two seconds after the previous request completes. Pause while hidden and query immediately on return or reconnection. Back off after network errors, retaining the last known status and a reconnect action.
+Share `useJobStatus` between the progress and viewer screens. Keep one poller per job. Call `GET /api/v1/jobs/{id}` two seconds after the previous request completes. Pause while hidden and query immediately on return or reconnection.
+
+Retry the first brief failure silently after 700 ms. Report a second failure, an offline device or a failed request lasting at least ten seconds. Offer manual retry and back off from 2 to 30 seconds. The progress page keeps eight recent failures and distinguishes status polls from manifest requests. Match `X-Poll-Id` in `data/jobs/access.log` to the route, status and time to response headers. Only mark a job unavailable on a 404 or 410 from the status endpoint. Keep the current scene open if the manifest fails.
 
 | `state` | Display | Transition or action |
 | --- | --- | --- |
@@ -121,8 +129,8 @@ Share `useJobStatus` between the progress and viewer screens. Keep one poller pe
 
 ### 5.1 Component boundaries
 
-- `ViewerView.vue` receives a scene and owns profile selection, feedback and reset. `ProfilePicker.vue` lists the available profiles with sizes and Gaussian counts. The job route will load the scene manifest once the API is available.
-- `useProfile.ts` handles requests, progress, cancellation and rollback. On a cache miss it fetches the selected URL using Axios with `responseType: 'blob'` and checks `blob.size === profile.bytes`. The API manifest will provide the URLs.
+- `ViewerView.vue` receives a scene and owns profile selection, feedback and reset. `ProfilePicker.vue` lists the available profiles with sizes and Gaussian counts. The job route loads new manifest revisions without remounting the viewer.
+- `useProfile.ts` handles requests, progress, cancellation and rollback. On a cache miss it fetches the selected manifest URL using Axios with `responseType: 'blob'` and checks `blob.size === profile.bytes`.
 - `SplatViewer.vue` creates an object URL in `show(profile, blob, camera)`, which resolves on the first frame. It exposes `snapshot()`, `freeze()` and `zoom()`, emits `lost` on graphics context loss and releases resources on unmount.
 
 Import the [Viewer API](https://developer.playcanvas.com/user-manual/supersplat/developers/viewer-api/) and its CSS inside the lazy viewer route. This mounting excerpt assumes a mounted `container` with nonzero dimensions and `position`, `target` and `fov` from the manifest or a camera snapshot. Supply `contentFilename` because a Blob URL lacks an extension.
@@ -145,7 +153,7 @@ const viewer = await createViewer({
 })
 ```
 
-With `ui: false`, Vue supplies a small set of controls in place of the built-in toolbar. Enter `orbit` mode after the first frame. The handle returned by `createViewer()` signals initialization. Check `viewer.state.loaded` and subscribe to `loaded:changed` if necessary. Enable reset and commit the profile only after the first frame. Report download bytes, viewer `progress:changed` and first frame separately.
+With `ui: false`, Vue supplies a small set of controls in place of the built-in toolbar. Start in `fly` mode. Pinching moves past the original focus and two-finger pan stays responsive up close. The right-hand switch enables `orbit` for inspecting an object. Keep the mode and framing across quality changes. The handle returned by `createViewer()` signals initialization. Check `viewer.state.loaded` and subscribe to `loaded:changed` if necessary. Enable reset and commit the profile only after the first frame. Report download bytes, viewer `progress:changed` and first frame separately.
 
 ### 5.2 Compare profiles from the same viewpoint
 
@@ -199,8 +207,31 @@ sequenceDiagram
 
 **Implementation and acceptance order**
 
-- [x] **Viewer.** Desktop Chrome touch emulation preserved position, direction and field of view over ten switches after orbit and pinch. Both profiles downloaded once. Switching, interaction and reset worked offline. Tests also cover cancellation, corrupt data, context loss and narrow screens in both orientations.
+- [x] **Viewer.** Desktop Chrome touch emulation preserved position, direction and field of view over ten switches after orbit and pinch. Both profiles downloaded once. Switching, interaction and reset worked offline. Tests also cover cancellation, corrupt data, context loss and narrow screens in both orientations. In Fly mode the camera moved past the original focus, panned and retained its mode and framing on switching to High.
 - [ ] **Phone validation.** Check gestures, memory, graphics resource cleanup and thermal behavior over repeated switches on a handset.
-- [ ] **Capture and progress.** Test recording, cancellation, selection, retakes, upload and retry on Android Chrome. Verify that the first route requests no PlayCanvas, viewer code or SOG assets. Distinguish upload completion from server acceptance.
+- [x] **Capture and progress.** [Browser tests](../web/tests/mobile.spec.ts) cover the two file inputs, replacement, throttled upload, cancellation, retry, confirmation and recovery. The production entry page requested no engine or SOG files. In a local desktop Chrome run the 40.79 MB classroom clip took 158 seconds of server processing to publish both profiles.
+- [x] **History and retries.** Browser tests cover backfill, filters, reopening in another tab, reading local entries without the API, silent recovery after a single failed poll and request ID correlation.
 - [ ] **Integration.** Record and open a scene on one phone. Open the light model while high quality is pending. Verify refresh, background recovery, interrupted switching and expiry. Network traces should show one reconstruction, no prefetch of the detailed model and no upload on switching.
 - [ ] **Performance.** Start with the Redmi K70 Pro. Record browser, canvas dimensions, first-frame and switching delays, interactive FPS and P95 frame time on the same 30-second path. Tune the budgets using phone results and retain raw data for both profiles.
+
+### Initial local polling investigation
+
+On 2026-12-19 Windows intermittently rejected new IPv4 connections. The original Vite proxy closed each connection and the UI reported the first dropped poll. Reconstruction continued independently. HTTP access logging was off during the original phone test, so the exact failures on that phone remain unconfirmed.
+
+| Local comparison | Result |
+| --- | --- |
+| Simultaneous status requests every two seconds during reconstruction | Direct API on 8016 succeeded 59/59 times, at most 4.6 ms. The original preview on 4173 succeeded 48/59 times with 11 connection attempts rejected with `EACCES` |
+| Same development proxy and session endpoint, new versus reused connection | New sockets succeeded 47/52 times. A single persistent socket succeeded 52/52 times |
+| Loopback port allocation without HTTP | IPv4 ephemeral binds returned `WinError 10013` in 22/90 attempts. Fixed IPv4 and ephemeral IPv6 binds each succeeded 90/90 times |
+| New preview on 4173 via the host's LAN address, listing jobs every two seconds | One connection succeeded 60/60 times, at most 13 ms. Phone Wi-Fi remains untested |
+| Additional IPv6 loopback navigation check | Chrome also encountered `ERR_NETWORK_ACCESS_DENIED` when connecting to `[::1]` |
+
+Both proxies now use keep-alive. Initial connections and reconnects after idle periods can still fail. Match the route and poll ID against the API log. For missing requests check the path to the API. For successful responses check delivery and manifest validation. Check the job’s `worker.log` for reconstruction errors.
+
+### Hotspot and upload follow-up
+
+Use the hotspot adapter’s IP address when connected to a Windows mobile hotspot. Each host has its own local history and session. [Direct preview](../server/preview.py) now serves the built site and API on 4173 and shares one queue with the loopback listener on 8016. See [startup instructions](../server/README.md).
+
+On this Windows machine the sampled IPv4 bind failures covered 62167–64142, disappeared when the hotspot was turned off and returned at 61295–63270 on restart. Both ranges overlap the default pool. Narrowing the host’s dynamic TCP range to 49152–60999 reduced failed binds from 34 to zero in 270 rounds per address. All 90 fresh connections to the direct server succeeded. The IPv4 setting also changed the reported IPv6 TCP range. UDP remained unchanged and still experienced failures. The range may shift on a future hotspot restart. Application startup leaves system settings alone.
+
+The original phone POST returned HTTP 400 after about 325 seconds without queueing. The available log cannot establish why that stream stopped. In an isolated loopback test with GPU scheduling stubbed, the server received the 40.79 MB classroom clip in 149 ms, copied it in 38 ms and validated it in 89 ms. HTTP 202 arrived after 320 ms in total. This measurement excludes the phone and wireless link.

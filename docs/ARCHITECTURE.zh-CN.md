@@ -2,7 +2,7 @@
 
 [手机端架构](MOBILE_ARCHITECTURE.zh-CN.md) · [English version](ARCHITECTURE.md) · [现有重建流程](../README.md) · [实验记录](../results/metrics.json)
 
-> **当前进度** ｜ 已完成离线重建和 [Vue 双档 SOG 查看页](../web/README.md)，通过桌面 Chrome 触屏模拟。拍摄上传、自动任务服务和真机验收待完成。
+> **当前进度** ｜ [手机 Web 应用](../web/README.md)和[本地任务服务](../server/README.md)已联调。桌面 Chrome 实传教室视频，完成抽帧、AnySplat 推理、分档压缩与交互查看。原生相机唤起、弱网和性能待真机验收。
 
 **一次拍摄，一次上传，下载后在手机上自由查看。** 手机浏览器负责采集、上传、下载和渲染。服务器从视频估计相机位姿并生成 3D 高斯模型。场景打开后，用户改变视角时由手机 GPU 重绘，无需向服务器逐帧请求画面。
 
@@ -86,11 +86,12 @@ sequenceDiagram
     end
 ```
 
-### 手机上的三个页面
+### 手机端页面
 
 1. **采集页**。提供后置摄像头拍摄和相册选择两个入口。提示缓慢移动、保持画面重叠并将主体放在中央。预览视频后手动确认上传。首版先支持已验证过的 MP4/H.264 输入，其他编码给出明确提示。
 2. **处理页**。上传时按字节显示百分比，服务端运行时显示实际阶段和耗时。浏览器保存 `job_id`，刷新或回到前台后恢复查询。网络中断只重试未完成的请求。
-3. **查看页**。读取场景清单，默认仅下载轻量版。首帧从拍摄轨迹中的有效相机开始。单指转动视角、双指平移、捏合缩放，一键回到初始镜头。切换画质时保留当前相机并释放上一份模型的 GPU 资源。
+3. **查看页**。默认加载轻量版，从实拍相机视角开始。自由模式下单指转向、双指平移、捏合进退。支持环绕观察和复位。切换画质时保留模式和当前相机，释放上一份模型的 GPU 资源。
+4. **任务仓库**。按任务 ID 将记录保存到浏览器本地，回到仓库时同步当前会话的历史任务。可筛选状态、继续查询或直接打开模型。
 
 使用 [SuperSplat Viewer](https://developer.playcanvas.com/user-manual/supersplat/developers/viewer-api/) 的 `createViewer` 挂载到 Vue 组件。首版用 WebGL2 做本地渲染。轻量版可用时即可查看，高清版随后按需下载。相机入口、进度、组件生命周期和切档回退见[手机端架构](MOBILE_ARCHITECTURE.zh-CN.md)。
 
@@ -182,6 +183,8 @@ splat-transform --sog-version 3 quality.ply quality.sog
 
 | 方法与路径 | 请求与响应 |
 | --- | --- |
+| `GET /session` | 上传前建立同源会话，返回 `204`。即使上传响应丢失，也能在同一会话下重试 |
+| `GET /jobs` | 按创建时间倒序返回当前会话的任务摘要，包括 `created_ms`、`elapsed_ms`、状态和可用清单版本。无会话时返回空列表 |
 | `POST /jobs` | `multipart/form-data` 的 `video` 字段和 `Idempotency-Key` 请求头。输入落盘并入队后返回 `202` 与 `{"job_id":"j_72ad","state":"queued"}` |
 | `GET /jobs/{id}` | 返回 `job_id`、`state`、`updated_at`、`elapsed_ms` 及可选的 `queue_position`、`progress`。有结果时附 `manifest_url` 与 `manifest_revision`，部分失败附 `warning`，任务失败附 `error.code` 和 `error.message` |
 | `GET /jobs/{id}/manifest.json` | 首档发布前返回 `409`，发布后返回第 4 节 JSON。轮询状态和清单使用 `Cache-Control: no-store` |
@@ -199,7 +202,7 @@ splat-transform --sog-version 3 quality.ply quality.sog
 
 ## 6. 代码组织与部署
 
-以下为目标布局。`web/`、`server/`、`pipeline/` 和 `data/` 为规划新增目录。保留当前脚本入口，方便单独复现实验。
+以下为目标布局。当前实现将串行 worker 放在 `server/pipeline.py`，以同一 Python 环境启动推理子进程。`data/jobs/` 保存 SQLite、输入和发布文件，帧、原始 PLY 和位姿使用临时目录。保留当前脚本入口，方便单独复现实验。下文的 HTTPS 部署、定时清理和磁盘配额仍需配置。
 
 ```text
 CV_project/
