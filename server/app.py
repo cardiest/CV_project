@@ -1,14 +1,17 @@
 """Same-origin API for the mobile app. Run one Uvicorn process per GPU."""
+import asyncio
 import hashlib
 import json
 import logging
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -18,12 +21,18 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
 
 from .pipeline import ROOT, process, validate
 from .upload_log import UploadLog
 
 DATA = Path(os.getenv("JOBS_DIR", ROOT / "data/jobs")).resolve()
 MAX_BYTES = 200 * 1024 * 1024
+RETENTION = 24 * 3600
+MIN_FREE = 5 * 1024 ** 3
+MAX_UPLOADS = 2
+MAX_QUEUE = 4
+MAX_PER_MINUTE = 12
 PREFIX = "/api/v1/jobs"
 lock = Lock()
 
@@ -51,12 +60,72 @@ def report(job, state, *, profiles=None, camera=None, error=None, warning=None):
                    (state, time.time(), error, warning, manifest, job))
 
 
+def clean_files(job, *, remove=False):
+    """Only called for managed job rows after the worker is done."""
+    folder = DATA / job
+    if not re.fullmatch(r"j_[a-f0-9]{24}", job) or folder.resolve() != folder:
+        raise ValueError("Invalid job directory")
+    if not folder.exists():
+        return
+    if remove:
+        shutil.rmtree(folder)
+    else:
+        (folder / "input.mp4").unlink(missing_ok=True)
+        for scratch in folder.glob("scratch-*"):
+            if scratch.resolve() == scratch:
+                shutil.rmtree(scratch)
+
+
+def sweep():
+    cutoff = time.time() - RETENTION
+    with database() as db:
+        db.execute("""UPDATE jobs SET state='expired', manifest=NULL
+                      WHERE managed=1 AND state IN ('ready','failed') AND updated<=?""", (cutoff,))
+        rows = db.execute("""SELECT id,state,updated FROM jobs
+                             WHERE managed=1 AND state IN ('ready','failed','expired')""").fetchall()
+    for row in rows:
+        try:
+            clean_files(row["id"], remove=row["state"] != "ready")
+        except (OSError, ValueError):
+            logging.exception("Cleanup deferred for %s", row["id"])
+            continue
+        if row["state"] == "expired" and row["updated"] <= cutoff:
+            with database() as db:
+                db.execute("DELETE FROM jobs WHERE id=? AND state='expired'", (row["id"],))
+
+
+async def cleanup_loop():
+    while True:
+        await asyncio.sleep(300)
+        try:
+            await asyncio.to_thread(sweep)
+        except Exception:
+            logging.exception("Job cleanup failed")
+
+
 def work(job):
+    # Publish the final state only after temporary files and log handles close.
+    final = ("failed", {"error": "WORKER_INTERRUPTED"})
+
+    def publish(state, **info):
+        nonlocal final
+        if state in ("ready", "failed"):
+            final = (state, info)
+        else:
+            report(job, state, **info)
+
     try:
-        process(DATA / job, lambda state, **info: report(job, state, **info))
+        process(DATA / job, publish)
     except Exception:
         logging.exception("Job %s could not run", job)
-        report(job, "failed", error="WORKER_INTERRUPTED")
+    with database() as db:
+        managed = db.execute("SELECT managed FROM jobs WHERE id=?", (job,)).fetchone()[0]
+    if managed:
+        try:
+            clean_files(job, remove=final[0] == "failed")
+        except OSError:
+            logging.exception("Cleanup deferred for %s", job)
+    report(job, final[0], **final[1])
 
 
 @asynccontextmanager
@@ -67,7 +136,14 @@ async def lifespan(app):
             id TEXT PRIMARY KEY, owner TEXT, token TEXT, digest TEXT, created REAL,
             updated REAL, state TEXT, manifest TEXT, error TEXT, warning TEXT,
             UNIQUE(owner, token))""")
-        pending = db.execute("SELECT * FROM jobs WHERE state NOT IN ('ready','failed') ORDER BY created").fetchall()
+        if "managed" not in {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}:
+            db.execute("ALTER TABLE jobs ADD COLUMN managed INTEGER NOT NULL DEFAULT 0")
+        pending = db.execute("""SELECT * FROM jobs WHERE state NOT IN ('ready','failed','expired')
+                                ORDER BY created""").fetchall()
+    for path in DATA.glob("incoming-*.tmp"):
+        path.unlink(missing_ok=True)
+    app.state.uploads = 0
+    app.state.submissions = deque()
     with ThreadPoolExecutor(max_workers=1) as pool:
         app.state.pool = pool
         for job in pending:
@@ -77,44 +153,66 @@ async def lifespan(app):
                 report(job["id"], "ready", warning="QUALITY_FAILED")
             else:
                 report(job["id"], "failed", error="WORKER_INTERRUPTED")
+        sweep()
         logger = logging.getLogger("mobile.jobs")
         logger.setLevel(logging.INFO)
         logger.propagate = False
         handler = RotatingFileHandler(DATA / "access.log", maxBytes=2_000_000, backupCount=2, encoding="utf8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
         logger.addHandler(handler)
+        cleaner = asyncio.create_task(cleanup_loop())
         try:
             yield
         finally:
+            cleaner.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleaner
             logger.removeHandler(handler)
             handler.close()
 
 
-app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
     if not request.url.path.startswith("/api/"):
         return await call_next(request)
+    upload = request.method == "POST" and request.url.path == PREFIX
     if request.method == "POST":
         origin = request.headers.get("origin")
         if origin and urlsplit(origin).netloc != request.headers["host"]:
             return JSONResponse({}, 403)
         size = request.headers.get("content-length", "")
-        if not size.isdecimal() or int(size) > MAX_BYTES + 65536:
+        maximum = 4096 if request.url.path.endswith("/stored") else MAX_BYTES + 65536
+        if not size.isdecimal() or len(size) > 12 or int(size) > maximum:
             return JSONResponse({}, 413)
+    if upload:
+        # Reserve a slot before Starlette parses and spools the multipart body.
+        limits = request.app.state
+        now = time.monotonic()
+        while limits.submissions and limits.submissions[0] <= now - 60:
+            limits.submissions.popleft()
+        if limits.uploads >= MAX_UPLOADS or len(limits.submissions) >= MAX_PER_MINUTE:
+            return JSONResponse({}, 429, headers={"Retry-After": "60"})
+        limits.submissions.append(now)
+        limits.uploads += 1
     start = time.perf_counter()
     trace = request.headers.get("x-poll-id", "")
     if not re.fullmatch("[a-f0-9]{16}", trace):
         trace = "-"
     code = 500
     try:
-        response = await call_next(request)
+        if upload and (await asyncio.to_thread(shutil.disk_usage, DATA)).free < MIN_FREE + 2 * int(size):
+            response = JSONResponse({}, 507)
+        else:
+            response = await call_next(request)
         if getattr(request.state, "upload_expired", False):
             response = JSONResponse({"detail": "Upload inactive"}, 408, headers={"Connection": "close"})
         code = response.status_code
     finally:
+        if upload:
+            limits.uploads -= 1
         # Record timings up to the response headers. Never log request bodies,
         # URL queries, upload keys or session cookies.
         route = request.scope.get("route")
@@ -147,8 +245,8 @@ def history(request: Request, response: Response):
         return {"jobs": []}
     session(request, response)
     with database() as db:
-        rows = db.execute("""SELECT id, state, created, updated, manifest FROM jobs
-                          WHERE owner=? ORDER BY created DESC""", (owner,)).fetchall()
+        rows = db.execute("""SELECT id, state, created, updated, manifest, managed FROM jobs
+                          WHERE owner=? AND state!='expired' ORDER BY created DESC""", (owner,)).fetchall()
     return {"jobs": [summary(row) for row in rows]}
 
 
@@ -162,13 +260,14 @@ def create(request: Request, video: UploadFile, idempotency_key: str = Header(mi
     if not video.size or video.size > MAX_BYTES:
         raise HTTPException(413 if video.size else 422)
     started = time.perf_counter()
-    with NamedTemporaryFile(dir=DATA, delete=False) as incoming:
-        digest = hashlib.sha256()
-        while chunk := video.file.read(1024 * 1024):
-            digest.update(chunk)
-            incoming.write(chunk)
+    incoming = NamedTemporaryFile(dir=DATA, prefix="incoming-", suffix=".tmp", delete=False)
     path = Path(incoming.name)
     try:
+        with incoming:
+            digest = hashlib.sha256()
+            while chunk := video.file.read(1024 * 1024):
+                digest.update(chunk)
+                incoming.write(chunk)
         saved = time.perf_counter()
         status = validate(path)
         logger.info("upload=%s video_bytes=%s copy_ms=%.1f validate_ms=%.1f validation=%s",
@@ -183,16 +282,25 @@ def create(request: Request, video: UploadFile, idempotency_key: str = Header(mi
                     raise HTTPException(409)
                 logger.info("upload=%s reused job=%s", trace, prev["id"])
                 return dict(job_id=prev["id"], state=prev["state"])
-            if db.execute("SELECT count(*) FROM jobs WHERE state='queued'").fetchone()[0] >= 4:
+            if db.execute("SELECT count(*) FROM jobs WHERE state='queued'").fetchone()[0] >= MAX_QUEUE:
                 raise HTTPException(429)
             job = "j_" + secrets.token_hex(12)
             folder = DATA / job
             folder.mkdir()
-            path.replace(folder / "input.mp4")
             now = time.time()
-            db.execute("INSERT INTO jobs VALUES (?,?,?,?,?,?,'queued',NULL,NULL,NULL)",
+            db.execute("""INSERT INTO jobs (id,owner,token,digest,created,updated,state,managed)
+                          VALUES (?,?,?,?,?,?,'queued',1)""",
                        (job, owner, idempotency_key, digest.hexdigest(), now, now))
+            # Commit ownership before moving private data out of the temporary
+            # upload area. Startup can recover either side of an interruption.
             db.commit()
+            try:
+                path.replace(folder / "input.mp4")
+            except OSError:
+                db.execute("DELETE FROM jobs WHERE id=?", (job,))
+                db.commit()
+                folder.rmdir()
+                raise
             request.app.state.pool.submit(work, job)
             logger.info("upload=%s queued job=%s", trace, job)
             return dict(job_id=job, state="queued")
@@ -200,12 +308,14 @@ def create(request: Request, video: UploadFile, idempotency_key: str = Header(mi
         path.unlink(missing_ok=True)
 
 
-def owned(request, job):
+def owned(request, job, *, include_expired=False):
     with database() as db:
         row = db.execute("SELECT * FROM jobs WHERE id=? AND owner=?",
                          (job, request.cookies.get("mobile_session"))).fetchone()
     if not row:
         raise HTTPException(404)
+    if row["state"] == "expired" and not include_expired:
+        raise HTTPException(410)
     return row
 
 
@@ -219,7 +329,33 @@ def summary(row):
     if row["manifest"]:
         result.update(manifest_url=f"{PREFIX}/{job}/manifest.json",
                       manifest_revision=json.loads(row["manifest"])["revision"])
+        if state == "ready":
+            result["archive"] = "release" if row["managed"] else "retain"
     return result
+
+
+class Receipt(BaseModel):
+    revision: int
+    sha256: dict[str, str]
+
+
+@app.post(PREFIX + "/{job}/stored", status_code=204)
+def stored(request: Request, job: str, receipt: Receipt):
+    row = owned(request, job, include_expired=True)
+    if row["state"] == "expired":
+        return
+    if not row["managed"] or row["state"] != "ready" or not row["manifest"]:
+        raise HTTPException(409)
+    data = json.loads(row["manifest"])
+    expected = {p["id"]: p.get("sha256") for p in data["profiles"]}
+    if receipt.revision != data["revision"] or not expected or receipt.sha256 != expected:
+        raise HTTPException(409)
+    with database() as db:
+        db.execute("UPDATE jobs SET state='expired', manifest=NULL WHERE id=? AND managed=1", (job,))
+    try:
+        clean_files(job, remove=True)
+    except OSError:
+        logging.exception("Cleanup deferred for %s", job)
 
 
 @app.get(PREFIX + "/{job}")

@@ -1,5 +1,6 @@
 import axios, { type AxiosProgressEvent } from 'axios'
 import type { Scene } from '../viewer/classroom'
+import { archive } from '../stores/models'
 
 export const stages = ['queued', 'extracting', 'reconstructing', 'packing', 'ready'] as const
 export type State = typeof stages[number] | 'failed' | 'expired'
@@ -13,6 +14,7 @@ export interface Status {
   progress?: { completed: number, total: number, unit: string }
   manifest_revision?: number
   manifest_url?: string
+  archive?: 'release' | 'retain'
   warning?: { code: string, message: string }
   error?: { code: string, message: string }
 }
@@ -44,7 +46,16 @@ export function isStatus(value: unknown): value is Status {
 export async function readHistory(signal: AbortSignal) {
   const { data } = await client.get('/jobs', { signal })
   if (!Array.isArray(data.jobs) || !data.jobs.every(isStatus)) throw new Error('Invalid history')
-  return data.jobs as Status[]
+  const jobs = data.jobs as Status[]
+  // Backfill jobs that finished while the task page was closed, one at a time.
+  void (async () => {
+    for (const status of jobs) {
+      if (signal.aborted) break
+      if (status.archive !== 'release') continue
+      await archive(status, () => readScene(status, new AbortController().signal, '', ''))
+    }
+  })()
+  return jobs
 }
 
 export async function readStatus(id: string, signal: AbortSignal, trace: string) {
@@ -67,7 +78,8 @@ export async function readScene(status: Status, signal: AbortSignal, name: strin
   const profiles = data.profiles as Scene['profiles']
   for (const [i, p] of profiles.entries()) {
     if (p.id !== (i ? 'quality' : 'lite') || p.url !== base + '/assets/' + p.id + '.sog' ||
-        !Number.isSafeInteger(p.bytes) || p.bytes <= 0 || !Number.isSafeInteger(p.count) || p.count <= 0) {
+        !Number.isSafeInteger(p.bytes) || p.bytes <= 0 || !Number.isSafeInteger(p.count) || p.count <= 0 ||
+        (p.sha256 !== undefined && !/^[a-f0-9]{64}$/.test(p.sha256))) {
       throw new Error('Invalid scene profile')
     }
   }

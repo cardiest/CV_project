@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { isStatus, type Status } from '../api/jobs'
+import { savedStatuses } from './models'
 
 interface Entry {
   job_id: string
@@ -37,6 +38,7 @@ export const useLibrary = defineStore('library', () => {
     } catch { persistent.value = false }
   }
   read()
+  void savedStatuses().then(items => items.forEach(update))
 
   function write(entry: Entry) {
     const key = prefix + entry.job_id

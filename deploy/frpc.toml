@@ -1,0 +1,14 @@
+# Start from the repository root. Set FRP_SERVER to the public server's host.
+serverAddr = "{{ .Envs.FRP_SERVER }}"
+serverPort = 7000
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "data/frp.token"
+transport.tls.enable = true
+
+[[proxies]]
+name = "mobile-3dgs"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8443
+remotePort = 443

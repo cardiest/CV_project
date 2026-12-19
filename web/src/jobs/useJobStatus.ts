@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { httpStatus, readScene, readStatus } from '../api/jobs'
 import { useJob } from '../stores/job'
 import { useLibrary } from '../stores/library'
+import { archive, savedModel } from '../stores/models'
 import { tr } from '../ui'
 
 function describe(error: unknown) {
@@ -41,6 +42,16 @@ export function useJobStatus() {
     let manifest = false
     let started = performance.now()
     try {
+      const saved = await savedModel(id)
+      if (signal.aborted) return
+      if (saved) {
+        job.status = saved.status
+        job.scene = { ...saved.scene, name: tr('我的场景', 'My scene') }
+        library.update(saved.status)
+        finished = true
+        connection.value = 'online'
+        return
+      }
       const status = await readStatus(id, signal, trace)
       if (signal.aborted) return
       job.status = status
@@ -57,7 +68,9 @@ export function useJobStatus() {
           job.scene = next
         }
         if (status.state === 'ready') {
-          if (!job.scene) throw new Error('Final manifest unavailable')
+          const scene = job.scene
+          if (!scene) throw new Error('Final manifest unavailable')
+          void archive(status, async () => scene)
           finished = true
         }
       }
@@ -66,6 +79,8 @@ export function useJobStatus() {
     } catch (e) {
       if (signal.aborted) return
       if (!manifest && [404, 410].includes(httpStatus(e) ?? 0)) {
+        // Another tab may have committed the model during this request.
+        if (await savedModel(id) || signal.aborted) return
         finished = true
         connection.value = 'missing'
         library.unavailable(id)

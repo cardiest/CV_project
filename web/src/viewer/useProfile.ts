@@ -1,4 +1,4 @@
-import axios from 'axios'
+import { profileBlob } from '../stores/models'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import type SplatViewer from './SplatViewer.vue'
 import type { Profile, Scene } from './classroom'
@@ -17,8 +17,7 @@ export function useProfile(scene: Scene) {
   let controller: AbortController | undefined
   let retryTarget = scene.profiles[0]
 
-  // Cache only compressed files explicitly selected by the user. Both classroom
-  // profiles fit in 16 MiB. The GPU always has a single decoded scene.
+  // A small in-memory cache for fast switching. The GPU has one decoded scene.
   const cache = new Map<string, Blob>()
   function remember(profile: Profile, data: Blob) {
     const bytes = Array.from(cache.values()).reduce((n, blob) => n + blob.size, 0)
@@ -52,16 +51,9 @@ export function useProfile(scene: Scene) {
     try {
       let data = cache.get(profile.url)
       if (!data) {
-        const response = await axios.get<Blob>(profile.url, {
-          responseType: 'blob',
-          timeout: 90000,
-          signal: request.signal,
-          onDownloadProgress({ loaded }) {
-            if (!request.signal.aborted) progress.value = Math.min(100, Math.floor(loaded * 100 / profile.bytes))
-          },
+        data = await profileBlob(profile, request.signal, loaded => {
+          if (!request.signal.aborted) progress.value = Math.min(100, Math.floor(loaded * 100 / profile.bytes))
         })
-        data = response.data
-        if (data.size !== profile.bytes) throw new Error('Incomplete SOG file')
       }
       if (request.signal.aborted) return
       phase.value = reset ? 'reset' : 'render'

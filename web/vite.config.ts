@@ -1,7 +1,8 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { fileURLToPath } from 'node:url'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { Agent as HttpAgent } from 'node:http'
 import { Agent as HttpsAgent } from 'node:https'
 
@@ -20,7 +21,21 @@ const proxy = { '/api': {
 } }
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), {
+    name: 'offline-viewer',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle(_, bundle) {
+      const worker = readFileSync(new URL('./sw.js', import.meta.url), 'utf8')
+      const paths = Object.keys(bundle).filter(file => /^assets\/.*\.(js|css|woff2|jpg|wasm)$/.test(file))
+      const files = JSON.stringify(['/index.html', '/mark.svg', ...paths.map(file => '/' + file)])
+      const index = bundle['index.html']
+      if (index?.type !== 'asset') throw new Error('Missing HTML entry')
+      const version = createHash('sha256').update(files).update(index.source).update(worker).digest('hex').slice(0, 16)
+      this.emitFile({ type: 'asset', fileName: 'sw.js',
+        source: worker.replace('__BUILD_ID__', version).replace('__SHELL_FILES__', files) })
+    },
+  }],
   define: { 'import.meta.env.HAS_CLASSROOM': samples.every(file => existsSync(file)) },
   cacheDir: process.env.PLAYWRIGHT_TEST ? 'node_modules/.vite-test' : 'node_modules/.vite',
   // Discover the lazy viewer ahead of time. Vite can otherwise reload the job

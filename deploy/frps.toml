@@ -1,0 +1,7 @@
+# Dedicated frps instance. TCP 443 must be free on the relay.
+bindPort = 7000
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "/etc/frp/mobile.token"
+transport.tls.force = true
+allowPorts = [{ single = 443 }]

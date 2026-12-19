@@ -12,9 +12,10 @@ log = logging.getLogger("mobile.jobs")
 
 
 class UploadLog:
-    def __init__(self, app, idle_seconds=75):
+    def __init__(self, app, idle_seconds=75, total_seconds=900):
         self.app = app
         self.idle_seconds = idle_seconds
+        self.total_seconds = total_seconds
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != "/api/v1/jobs":
@@ -56,11 +57,10 @@ class UploadLog:
             if complete or disconnected:
                 return await receive()
             try:
-                # A phone may disappear without sending FIN/RST. Limit each
-                # wait for new bytes, not the duration of a slow transfer.
-                message = await asyncio.wait_for(receive(), self.idle_seconds)
+                remaining = self.total_seconds - (perf_counter() - start)
+                message = await asyncio.wait_for(receive(), min(self.idle_seconds, remaining))
             except asyncio.TimeoutError:
-                report("idle_timeout")
+                report("total_timeout" if perf_counter() - start >= self.total_seconds else "idle_timeout")
                 state["upload_expired"] = True
                 # The multipart parser closes partial temporary files for
                 # this exception. The guard maps the parse error to HTTP 408.

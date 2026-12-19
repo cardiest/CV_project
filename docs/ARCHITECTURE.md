@@ -47,7 +47,7 @@ flowchart TB
 | Model packer | Python, plyfile, Node.js, SplatTransform | Normalize PLY, derive the camera and publish decimated SOG profiles |
 | Offline evaluation | gsplat, phone browser | Compare fixed views and measure loading and interaction for the presentation |
 
-Deploy on one GPU host. An HTTPS gateway serves the static app and proxies same-origin `/api/v1/` requests to FastAPI. Keep model weights out of the API process. A separate worker runs one GPU job at a time to bound peak memory while the phone can still poll. The worker calls the packer, which can also run independently on an existing PLY.
+Deploy on one GPU host. Uvicorn terminates HTTPS and serves the static app and same-origin `/api/v1/` with FastAPI. A TCP tunnel can relay public port 443 to the local HTTPS listener. Keep model weights out of the API process. A separate worker runs one GPU job at a time to bound peak memory while the phone can still poll. The worker calls the packer, which can also run independently on an existing PLY.
 
 ## 2. One reconstruction job
 
@@ -202,7 +202,7 @@ Normal progression follows `queued → extracting → reconstructing → packing
 
 ## 6. Repository layout and deployment
 
-This is the target structure. The local implementation runs a serial worker in `server/pipeline.py`. It uses `data/jobs/` for SQLite, uploads and published models, and a temporary directory for extracted frames, PLYs and poses. HTTPS deployment, timed cleanup and storage quotas remain planned work.
+This is the target structure. The local implementation runs a serial worker in `server/pipeline.py`. It uses `data/jobs/` for SQLite, uploads and published models, and a temporary directory for extracted frames, PLYs and poses. See [deployment notes](PUBLIC_DEPLOYMENT.zh-CN.md) for HTTPS, resource limits and retention.
 
 ```text
 CV_project/
@@ -231,7 +231,7 @@ CV_project/
 
 - **Startup.** Replace the example values in [paths.example.env](../configs/paths.example.env) and export the variables explicitly. Check model code, weights and free storage. Start the worker, API and HTTPS gateway. Pin frontend dependencies and bundle static assets at build time.
 - **Access and data.** Use a same-origin session cookie with `Secure`, `HttpOnly` and `SameSite` and validate the origin of writes. Generate directories on the server. Keep raw video, poses, logs and weights outside the static site. Configure queue and disk limits.
-- **Retention.** For the demo, propose deleting videos, intermediates and models 24 hours after job completion or failure, skipping active downloads. Retain authorized evaluation samples separately. The phone holds the model for the current session by default. Explicit local saving is a later feature.
+- **Retention.** Delete new job inputs and temporary data when processing ends. The browser stores all published profiles in IndexedDB. After verifying their digests, it posts a receipt to `/api/v1/jobs/{id}/stored` to release server files. Unclaimed results expire after 24 hours. Legacy jobs retain their server copies.
 - **Observability.** Log stage timings, frame indices, source and published counts, bytes, peak GPU memory and failure reasons per job. Exclude video content and session credentials from logs. Keep large assets under the ignored `data/` tree.
 
 ## 7. Milestones and acceptance tests

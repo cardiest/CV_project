@@ -1,4 +1,5 @@
 """One video at a time, using the existing local inference environment."""
+import hashlib
 import json
 import os
 import re
@@ -46,7 +47,7 @@ def process(folder, report):
     video = folder / "input.mp4"
     profiles = []
     phase = "extracting"
-    with TemporaryDirectory(dir=folder) as scratch, (folder / "worker.log").open("wb") as log:
+    with TemporaryDirectory(dir=folder, prefix="scratch-") as scratch, (folder / "worker.log").open("wb") as log:
         work = Path(scratch)
         frames = work / "frames"
         frames.mkdir()
@@ -89,8 +90,12 @@ def process(folder, report):
                 if profiles and profiles[0]["count"] >= meta["count"]:
                     break
                 url = f"/api/v1/jobs/{folder.name}/assets/{target.name}"
-                profiles.append(dict(id=name, url=url, count=meta["count"], bytes=target.stat().st_size))
+                with target.open("rb") as model:
+                    digest = hashlib.file_digest(model, "sha256").hexdigest()
+                profile = dict(id=name, url=url, count=meta["count"], bytes=target.stat().st_size,
+                               sha256=digest)
                 target.replace(folder / target.name)
+                profiles.append(profile)
                 report("packing" if name == "lite" else "ready", profiles=profiles, camera=camera)
             if len(profiles) == 1:
                 report("ready")

@@ -69,7 +69,11 @@ Switching host addresses creates a separate library and browser session.
 - Open **Library** at `/library` to see current and previous jobs. It keeps
   metadata in local storage for this origin and merges jobs from the same
   browser session. Use the original browser, hostname and port. Clearing
-  site data removes local records and the cookie required for downloads.
+  site data removes local records, saved models and the session cookie.
+  When a new job finishes, the library or job page saves every available
+  SOG and the manifest together in IndexedDB. On HTTPS, a verified readback
+  releases the server files. Open an older job to copy it locally as well.
+  Browser storage can be evicted. Keep the original footage.
 - In **Fly**, drag one finger to look around, drag two to pan and pinch to
   move past the original focus. Tap the mode button to switch to **Orbit**
   for object inspection. On desktop use left drag, right drag and the wheel.
@@ -79,9 +83,9 @@ Switching host addresses creates a separate library and browser session.
   profile to cancel a pending transfer.
 - The circular arrow resets the camera on the selected profile. The demo
   uses capture 16 (zero-based) with a 70° field of view for portrait screens.
-- Once both files have opened, disconnect the network and try another
-  switch and reset. Keep the tab open. The 16 MiB in-memory cache lasts for
-  this page session. Only one scene is decoded at a time.
+- A production build on HTTPS caches the app shell and viewer for offline
+  reopening once a model is saved. The built-in demo uses just the page's
+  16 MiB memory cache. Only one scene is decoded at a time.
 
 ## Verification
 

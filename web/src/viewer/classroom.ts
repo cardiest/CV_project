@@ -12,6 +12,7 @@ export interface Profile {
   url: string
   count: number
   bytes: number
+  sha256?: string
 }
 
 export interface Scene {

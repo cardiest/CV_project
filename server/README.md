@@ -31,8 +31,9 @@ binds 127.0.0.1:8016 for Vite development. Use `--api-port 0` to disable
 the extra listener. Run only one process against a given jobs directory.
 For API-only development start `python -m uvicorn server.app:app --host
 127.0.0.1 --port 8016 --timeout-keep-alive 25` and run Vite separately.
-Use HTTPS with same-origin routing for deployment. Preserve the public Host
-and scheme at the reverse proxy.
+For public deployment use [HTTPS over an frp TCP tunnel](../docs/PUBLIC_DEPLOYMENT.zh-CN.md).
+Pass `--port 8443 --certfile fullchain.pem --keyfile privkey.pem` with the
+default loopback host. This disables the extra listener and diagnostics.
 
 ## Behavior and limits
 
@@ -56,24 +57,28 @@ and scheme at the reverse proxy.
   headers. Neither the filename, video contents, session cookie nor retry key
   appears in the log. A stall before body completion and a long validation
   require different investigations. A 75-second wait for the next body chunk
-  ends the upload with HTTP 408 and closes the connection. This does not
-  set a duration limit on a transfer that is making progress. The log rotates
-  at 2 MB with two backups.
+  ends the upload with HTTP 408 and closes the connection. The entire body
+  has a 15-minute deadline. The log rotates at 2 MB with two backups.
 - `POST /api/v1/jobs` expects a multipart `video` and `Idempotency-Key`.
   MP4/MOV, H.264 or HEVC, 1–60 seconds, up to 4096 × 2160 pixels and
   200 MiB. The API checks the stream with FFmpeg, saves the uploaded file
-  and sends 202 after queueing. Up to four jobs can wait.
+  and sends 202 after queueing. Up to four jobs can wait. Before parsing
+  a request, allow two concurrent uploads and twelve attempts per minute
+  globally. Require 5 GiB plus twice the request size free on the jobs volume.
 - `GET /api/v1/jobs/{id}` returns state and elapsed time. The worker extracts
   frames at 2 FPS and samples up to `JOB_FRAMES` (default 31). Set this to
   16 before launch for a smaller memory budget. Compression runs in order
   from one reconstruction, first 250k then 1M. Only validated SOGs become
   accessible. The status links to the current manifest. A failed second pass
   preserves Lite. See [the contract](../docs/ARCHITECTURE.md).
-- Runtime files stay under `data/jobs/` (override with `JOBS_DIR`). Temporary
-  frames, PLYs and poses are released after processing. Uploaded videos,
-  logs, SQLite metadata and published SOGs remain on disk until removed by
-  the operator. Use trusted networks and test footage. This local service
-  has no user accounts, automatic retention or storage quota.
+- Runtime files stay under `data/jobs/` (override with `JOBS_DIR`). New jobs
+  release videos and scratch data after processing. Ready jobs with
+  `archive: "release"` accept `POST /api/v1/jobs/{id}/stored` from the same
+  session with the manifest `revision` and a `sha256` map keyed by profile ID.
+  A matching receipt releases the files and hides the job from server history.
+  Cleanup runs on startup and every five minutes. It retries failed deletions
+  and removes unclaimed results and deduplication records 24 hours after
+  completion. Existing jobs keep their files and use `archive: "retain"`.
 - On startup queued jobs resume. Interrupted jobs with a published Lite
   keep that result. Other interrupted work reports a failure. Stop the
   process before maintaining its data directory.

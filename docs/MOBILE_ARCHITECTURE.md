@@ -68,7 +68,7 @@ web/src/
 - **Job recovery** stores the current tab’s ID in `sessionStorage`. Save one `localStorage` entry under `splatcam.job.v1.<id>` per accepted job with file name, size, creation time, state, elapsed time and revision. Write on `202` and update on status polls. Keep entries in memory if storage is unavailable.
 - **Library** shows local entries first. Merge previous jobs from the same session by ID via `GET /api/v1/jobs`, using a scene ID for missing names. Sync every five seconds while visible with active jobs. On failure retain local entries and retry after 15 seconds. Downloads require a valid session even when local history remains. Clearing site data removes both history and the session.
 - **Page resources** stay with the modules that release them. Keep the video `File`, preview URL, compressed model `Blob`, request controllers and viewer handle in component or composable scope, outside deep reactive state.
-- **Storage scope** covers task metadata. Video and SOG files stay on the server with a temporary page cache for models. Background resumable transfers, PWA installation and APK packaging can follow later.
+- **Local models** use one IndexedDB transaction for the manifest and all published SOGs on completion or library sync. On HTTPS, verify each file's SHA-256 on readback before sending a receipt. Open a legacy job to copy it locally while retaining the server files. The production build caches the app and renderer for offline reopening. Clearing site data removes saved models.
 
 ## 3. Camera capture and upload
 
@@ -123,7 +123,7 @@ Retry the first brief failure silently after 700 ms. Report a second failure, an
 }
 ```
 
-`progress` and `queue_position` are optional. `elapsed_ms` starts at server acceptance. Fetch the manifest when `manifest_revision` increases and discard stale responses. Accept a newer manifest if publication advanced during the request. Refreshing the choices must preserve the current view and leave the detailed file unloaded until requested. See [Sections 4–5 of the system design](ARCHITECTURE.md) for the full manifest and publication order.
+`progress` and `queue_position` are optional. `elapsed_ms` starts at server acceptance. Fetch the manifest when `manifest_revision` increases and discard stale responses. Saving the final profiles in the background preserves the current view and selection. See [Sections 4–5 of the system design](ARCHITECTURE.md) for the full manifest and publication order.
 
 ## 5. SuperSplat Viewer as a Vue component
 
@@ -160,7 +160,7 @@ With `ui: false`, Vue supplies a small set of controls in place of the built-in 
 | Choice | Initial target | Local classroom sample | Behavior |
 | --- | ---: | ---: | --- |
 | Light `lite` | 250,000 Gaussians | 3.09 MB | Download first to maximize compatibility |
-| High quality `quality` | 1,000,000 Gaussians | 11.82 MB | Download on explicit selection. Show a pending label until ready |
+| High quality `quality` | 1,000,000 Gaussians | 11.82 MB | Save on completion for new jobs. Download on selection for the demo |
 
 Both profiles come from one reconstruction and share coordinates, camera and canvas resolution. Read real payload sizes from the manifest. The table gives one example.
 
@@ -211,7 +211,7 @@ sequenceDiagram
 - [ ] **Phone validation.** Check gestures, memory, graphics resource cleanup and thermal behavior over repeated switches on a handset.
 - [x] **Capture and progress.** [Browser tests](../web/tests/mobile.spec.ts) cover the two file inputs, replacement, throttled upload, cancellation, retry, confirmation and recovery. The production entry page requested no engine or SOG files. In a local desktop Chrome run the 40.79 MB classroom clip took 158 seconds of server processing to publish both profiles.
 - [x] **History and retries.** Browser tests cover backfill, filters, reopening in another tab, reading local entries without the API, silent recovery after a single failed poll and request ID correlation.
-- [ ] **Integration.** Record and open a scene on one phone. Open the light model while high quality is pending. Verify refresh, background recovery, interrupted switching and expiry. Network traces should show one reconstruction, no prefetch of the detailed model and no upload on switching.
+- [ ] **Integration.** Record and open a scene on one phone. Open the light model while high quality is pending. Verify refresh, background recovery, interrupted switching and expiry. Confirm one reconstruction and offline switching after saving.
 - [ ] **Performance.** Start with the Redmi K70 Pro. Record browser, canvas dimensions, first-frame and switching delays, interactive FPS and P95 frame time on the same 30-second path. Tune the budgets using phone results and retain raw data for both profiles.
 
 ### Initial local polling investigation

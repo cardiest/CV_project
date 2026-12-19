@@ -4,7 +4,7 @@
 > **选题**：6 — 3D Gaussian Splatting on Mobile Devices
 > **指导学长**：李林飞（Linfei Li）
 > **当前状态**　[手机 Web 应用](web/README.md)已接入系统相机入口、选片预览、上传、任务进度和双档 3DGS 查看。桌面 Chrome 已实传教室视频并完成本机 GPU 重建。手机原生相机唤起和真机性能待验收。
-> **设计文档**　[手机端架构](docs/MOBILE_ARCHITECTURE.zh-CN.md) · [项目总架构](docs/ARCHITECTURE.zh-CN.md) · [Mobile architecture](docs/MOBILE_ARCHITECTURE.md)
+> **设计文档**　[手机端架构](docs/MOBILE_ARCHITECTURE.zh-CN.md) · [项目总架构](docs/ARCHITECTURE.zh-CN.md) · [公网部署与数据清理](docs/PUBLIC_DEPLOYMENT.zh-CN.md) · [Mobile architecture](docs/MOBILE_ARCHITECTURE.md)
 > **语言说明**：本文件为中文技术文档，课程最终提交的代码、注释、PPT 和报告需按页面要求使用英文。
 > **安全说明**：本文件不包含任何 SSH 密码、密钥或 API token；所有路径均为工程路径。
 >
@@ -344,6 +344,7 @@ frames/classroom/depth.mp4   33.00 s, 448x448, 10 fps
    - 若本机有 `outputs/mobile-viewer-preview/` 中的两份教室 SOG，可在首页直接打开教室示例。示例独立于新任务的重建结果。
    - 默认加载轻量版（25 万个高斯，3.09 MB）。点底部的高清版（100 万个高斯，11.82 MB）可在同一视角对比。两档均加载后，在当前页面断网仍可切换、旋转、缩放和复位。
    - 首页或进度页打开“任务仓库”，可查看本机保存的任务记录，按状态筛选并继续查看。旧任务需原浏览器会话仍有效才能从服务器补回。进度页的“连接记录”可与 `data/jobs/access.log` 里的请求编号对应。
+   - 新任务完成后，任务页或仓库会把各档模型保存到本机浏览器。HTTPS 生产版完成页面缓存和模型保存后可离线重开。新上传的原视频在处理结束后删除，服务器模型在收到保存确认后释放，未确认的保留 24 小时。
    - 默认自由漫游。单指转向、双指平移、捏合进退，可以穿过原焦点。点右侧“自由”可切换至环绕模式，回转箭头恢复初始视角。真机流畅度与内存占用待测，详见[手机端架构](docs/MOBILE_ARCHITECTURE.zh-CN.md)。
 
 ---
