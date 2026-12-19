@@ -29,12 +29,21 @@ $env:JOBS_DIR = Join-Path (Get-Location) 'data/public-jobs'
 
 ## 隧道
 
-中转服务器放置 [frps.toml](../deploy/frps.toml) 与 `/etc/frp/mobile.token`，按需配置绑定低端口的权限。只允许转发 443。先检查配置，再启动服务。
+中转服务器使用 [frps.toml](../deploy/frps.toml) 和 [frps.service](../deploy/frps.service)。已在 OpenCloudOS 9.4 上用 [frp 0.72.1](https://github.com/fatedier/frp/releases/tag/v0.72.1) 验证。以下命令供首次安装使用。先在服务器的私有临时目录中准备好经 SHA-256 校验的 `frps`、上述两个文件和 `mobile.token`。以 root 在该目录执行，不要覆盖已有实例或令牌。
 
 ```sh
-frps verify -c /etc/frp/frps.toml
-frps -c /etc/frp/frps.toml
+useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /sbin/nologin mobile-frp
+install -m 0755 frps /usr/local/bin/frps
+install -d -m 0750 -g mobile-frp /etc/frp
+install -m 0640 -g mobile-frp frps.toml mobile.token /etc/frp/
+install -m 0644 frps.service /etc/systemd/system/frps.service
+systemctl daemon-reload
+systemctl enable --now frps
 ```
+
+服务使用独立账户运行，每次启动前自动检查配置。用 `systemctl status frps` 检查运行状态，`journalctl -u frps -n 30` 查看最近日志。仅 frps 启动时应看到 TCP 7000 监听。frpc 成功注册 `mobile-3dgs` 后才会出现 TCP 443 监听，断开后自动释放。
+
+云服务器还需在实例入站规则中放行 TCP 7000 和 443。7000 的来源尽量限定为 GPU 电脑的公网出口 IP，443 允许预期的手机网络访问。腾讯云可参考 [CVM 安全组](https://cloud.tencent.com/document/product/213/112614) 或 [轻量应用服务器防火墙](https://cloud.tencent.com/document/product/1207/44577)。如有多台机器共享规则，请先核对影响范围。
 
 本机将令牌放在已忽略的 `data/frp.token`。在项目根目录另开一个 PowerShell，使用 [frpc.toml](../deploy/frpc.toml)。
 
