@@ -3,7 +3,8 @@
 > **课程**：计算机视觉（2026 秋）
 > **选题**：6 — 3D Gaussian Splatting on Mobile Devices
 > **指导学长**：李林飞（Linfei Li）
-> **当前状态**：云端环境已搭好；AnySplat + VGGT-1B 权重已下载；已完成一次从教室视频到 3DGS PLY 的完整推理与渲染。手机端压缩/查看尚未完成。
+> **当前状态**　教室视频重建、SOG 压缩和独立查看器已有本地实验。手机端 Vue 应用、服务器自动化和真机测试仍在规划中。
+> **设计文档**　[手机端架构](docs/MOBILE_ARCHITECTURE.zh-CN.md) · [项目总架构](docs/ARCHITECTURE.zh-CN.md) · [Mobile architecture](docs/MOBILE_ARCHITECTURE.md)
 > **语言说明**：本文件为中文技术文档，课程最终提交的代码、注释、PPT 和报告需按页面要求使用英文。
 > **安全说明**：本文件不包含任何 SSH 密码、密钥或 API token；所有路径均为工程路径。
 >
@@ -46,7 +47,7 @@ bash scripts/run_official_inference.sh
 
 ## 0. 一句话概括
 
-> 用手机拍摄一段教室视频 → 抽帧得到 31 张图像 → AnySplat 做一次**免位姿、前馈**推理 → 直接输出约 406 万个 3D 高斯元（以及 31 个相机位姿）→ 导出 PLY → 用 gsplat 渲染出 `rgb.mp4` / `depth.mp4`；后续再把 PLY 压缩成 `.splat` 给手机端渲染。
+> 用手机拍摄一段教室视频 → 抽帧得到 31 张图像 → AnySplat 做一次**免位姿、前馈**推理 → 直接输出约 406 万个 3D 高斯元（以及 31 个相机位姿）→ 导出 PLY → 用 gsplat 渲染出 `rgb.mp4` / `depth.mp4`。手机端方案使用 SplatTransform 生成分档 SOG，由 Vue 中的 SuperSplat Viewer 在本地渲染。
 
 这里"高斯元"指一个**各向异性的 3D 高斯基元**：它有自己的位置、尺度、旋转、不透明度和球谐颜色；成千上万个这样的基元放在一起，就能表示一个 3D 场景。
 
@@ -338,10 +339,10 @@ frames/classroom/depth.mp4   33.00 s, 448x448, 10 fps
    - 下载 `outputs/classroom_gaussians.ply`；
    - 用支持 3DGS PLY 的查看器打开，例如 SuperSplat（<https://superspl.at/editor>）、antimatter15/splat（<https://antimatter15.com/splat/>）或原版 3DGS 的 SIBR viewer；
    - 当前 PLY 有 406 万个高斯、约 264 MB，浏览器里可能较卡顿，可先做剪枝/降采样。
-3. **手机端查看（下一步）**：
-   - 当前 PLY 不能直接给手机浏览器用；
-   - 需要：剪枝（例如压到 30–60 万）→ SH 降阶（保留 DC/低阶）→ 量化 → 转 `.splat` / `.ksplat` → 用 `gsplat.js` 或 `GaussianSplats3D` 渲染；
-   - 这是本项目尚未完成的部分，目标是把 264 MB 压到 15–30 MB、手机端 30+ FPS。
+3. **手机端查看方案**
+   - 服务器从同一次重建的 PLY 分别生成轻量和高清两档 SOG。
+   - 手机默认打开轻量版，用户可在同一视角切换到高清版。
+   - 独立查看器已通过桌面触屏模拟，真机上的流畅度与内存占用待测。详见[手机端架构](docs/MOBILE_ARCHITECTURE.zh-CN.md)。
 
 ---
 
@@ -631,7 +632,7 @@ $WORKDIR/
 | curope 缺失 | import `curope` 失败 | 在 `curope/` 下 `python setup.py build_ext --inplace` |
 | 缺 `lightning` | import `src.dataset...` 失败 | `pip install lightning` |
 | 官方 inference 写 mp4 失败 | `TiffWriter.write() got unexpected keyword argument 'fps'` | `pip install imageio-ffmpeg` 后重跑 |
-| PLY 很大 | 264 MB，手机打不开 | 下一步压缩/量化/转 `.splat` |
+| PLY 很大 | 原始文件约 264 MB，手机加载压力大 | 用 SplatTransform 生成分档 SOG |
 
 ### 3.7 许可证（重要）
 
@@ -690,15 +691,15 @@ $WORKDIR/
 2. 模型只加载一次，串行推理各块；每块输出高斯 + 位姿，块间清空显存。16 帧峰值约 8.16 GiB。
 3. 用重叠帧的相机中心/朝向求 **Sim(3)**（Umeyama）对齐各块；单目块尺度不一致，不能只用 SE(3)。
 4. 变换高斯：`μ' = sRμ + t`、`scale' = s·scale`、`rot' = R·rot`；拼接、去重/剪枝，可选短优化。
-5. 导出 PLY / `.splat` 并渲染。
+5. 导出 PLY，转换为 SOG 后渲染。
 
 代价：块间缺少全局注意力，可能出现接缝/重影；对齐依赖重叠帧，重叠不足或位姿不准会错位。需要先确认 `extrinsic` 的方向；对齐失败时可用 COLMAP/VGGT 的全局位姿做兜底。该方案未在本项目中实现，属于下一步可验证的方向。
 
 ### 4.5 下一步（尚未完成）
 
-1. **压缩**：从 4,062,946 个高斯剪枝到 30–60 万（按 opacity/scale 重要性）；SH 降阶（当前 PLY 已只保留 DC）；位置/尺度/颜色量化；
-2. **转格式**：`.ply` → `.splat` / `.ksplat` / `.spz`；
-3. **手机查看器**：PWA + `gsplat.js`（或 `GaussianSplats3D`）；
+1. **服务端打包**。将 AnySplat 导出的 PLY 标准化，接入 SplatTransform，先发布轻量版，再生成高清版。
+2. **采集与进度**。在手机上调用系统相机拍摄或选片，显示真实上传进度与服务器处理阶段。
+3. **手机查看器**。在 Vue 3 组件中集成 SuperSplat Viewer，验证同视角切档和离线交互。
 4. **指标**：模型体积、加载时间、手机 FPS、峰值内存；与原始渲染的 PSNR/SSIM/LPIPS；
 5. **采集改进**：教室拍两圈（高/低各一圈），覆盖更完整；关窗帘、锁曝光。
 
@@ -734,7 +735,7 @@ $WORKDIR/
 ### 5.3 压缩与移动端方向
 
 - **3DGS 压缩综述** — Bagdasarian et al. *3dgs.zip: A survey on 3D Gaussian Splatting compression methods.* arXiv: <https://arxiv.org/abs/2407.09510>
-- **Mobile 3DGS / 移动端渲染** 相关查看器：`gsplat.js`、`mkkellogg/GaussianSplats3D`。
+- [SuperSplat Viewer](https://developer.playcanvas.com/user-manual/supersplat/developers/viewer-api/) 与 [SplatTransform](https://developer.playcanvas.com/user-manual/splat-transform/)。
 
 ### 5.4 课程与选题
 

@@ -1,8 +1,8 @@
 # Mobile 3DGS system architecture
 
-[Chinese engineering notes](ARCHITECTURE.zh-CN.md) · [Existing pipeline](../README.md) · [Recorded metrics](../results/metrics.json)
+[Mobile client](MOBILE_ARCHITECTURE.md) · [Chinese engineering notes](ARCHITECTURE.zh-CN.md) · [Existing pipeline](../README.md) · [Recorded metrics](../results/metrics.json)
 
-> **Design proposal** | The repository contains an offline classroom reconstruction record and rendered samples. The phone app, job service, mobile asset packer and device tests are planned work.
+> **Design proposal** | Offline reconstruction and standalone SOG viewing have been tested. Vue integration, job automation and phone validation remain planned work.
 
 **Capture once, upload once, then explore the downloaded scene on the phone.** The phone records a video and renders the result. The server estimates camera poses and reconstructs a 3D Gaussian scene. Once the scene has loaded, the phone GPU draws each new view without a network request.
 
@@ -15,7 +15,7 @@ flowchart TB
     subgraph Phone["Phone • Mobile browser"]
         Capture["Camera or gallery"]
         UI["Upload and job status"]
-        View["Three.js + Spark • WebGL2"]
+        View["Vue 3 + SuperSplat Viewer • WebGL2"]
         Capture --> UI
     end
     subgraph Host["GPU server • One host"]
@@ -23,8 +23,8 @@ flowchart TB
         Jobs[("SQLite • Jobs and ownership")]
         Raw[("Private files • Video, frames, PLY, poses")]
         Worker["One GPU worker • FFmpeg + AnySplat / VGGT"]
-        Pack["Prune, encode and validate"]
-        Files[("Published files • Manifest and splats")]
+        Pack["SplatTransform · Encode and validate"]
+        Files[("Published files • Manifest and SOG profiles")]
         API -->|Enqueue| Jobs
         API -->|Store video| Raw
         Jobs <-->|Claim and update| Worker
@@ -40,11 +40,11 @@ flowchart TB
 
 | Component | Proposed first release | Responsibility |
 | --- | --- | --- |
-| Mobile web app | TypeScript, Vite, Three.js, Spark | Capture or select a video, upload it, track progress, download one model profile and handle gestures |
+| Mobile web app | Vue 3, TypeScript, Vite, SuperSplat Viewer | Capture or select a video, upload it, track progress, download one model profile and handle gestures |
 | HTTP service | FastAPI, Uvicorn | Manage sessions, validate uploads, create jobs, report status and authorize downloads |
 | Job and file storage | SQLite, local data volume | Store ownership, states and result references in SQLite and large files in per-job directories |
 | Reconstruction worker | One GPU, FFmpeg, AnySplat, VGGT-1B | Claim jobs in order, jointly predict poses and Gaussians, and save the raw result |
-| Model packer | Python, NumPy, plyfile | Prune, encode, select a starting camera, validate and publish assets |
+| Model packer | Python, plyfile, Node.js, SplatTransform | Normalize PLY, derive the camera and publish decimated SOG profiles |
 | Offline evaluation | gsplat, phone browser | Compare fixed views and measure loading and interaction for the presentation |
 
 Deploy on one GPU host. An HTTPS gateway serves the static app and proxies same-origin `/api/v1/` requests to FastAPI. Keep model weights out of the API process. A separate worker runs one GPU job at a time to bound peak memory while the phone can still poll. The worker calls the packer, which can also run independently on an existing PLY.
@@ -63,23 +63,26 @@ sequenceDiagram
     A->>Q: Insert queued job
     A-->>P: 202 Accepted + job_id
     W->>Q: Claim one queued job
-    par Background processing
-        W->>D: Extract frames and save PLY + poses
-        W->>D: Pack, validate and publish scene
-        W->>Q: Set ready or failed
-    and Status updates
-        loop Until terminal state
-            P->>A: GET job status
-            A->>Q: Read current state
-            A-->>P: State and available actions
+    W->>D: Extract frames, reconstruct and pack lite
+    alt Lite published
+        W->>Q: packing + manifest revision 1
+        P->>A: Poll job, fetch manifest and lite.sog
+        A-->>P: Initial camera and light scene
+        par Local interaction
+            P->>P: Render and handle gestures
+        and Background packaging
+            W->>D: Build and verify quality.sog
+            W->>Q: ready + revision 2 or lite with warning
+            P->>A: Poll until ready and refresh changed manifest
         end
-    end
-    alt Ready
-        P->>A: GET manifest, then selected .splat
-        A-->>P: Camera metadata and model bytes
-        P->>P: Decode, render and handle touch locally
-    else Failed
-        P->>P: Show reason and recovery action
+        opt Quality available and selected
+            P->>A: GET quality.sog
+            A-->>P: Detailed scene
+            P->>P: Restore current viewpoint
+        end
+    else No usable profile
+        W->>Q: failed
+        P->>A: Read failure and recovery action
     end
 ```
 
@@ -89,7 +92,7 @@ sequenceDiagram
 2. **Processing** shows actual byte progress during upload, then the server stage and elapsed time. Store `job_id` to resume polling after a refresh or when the tab returns to the foreground. Retry only interrupted requests.
 3. **Viewer** reads the manifest and fetches only the light profile by default. Open at a valid camera on the recorded path. Support one-finger rotation, two-finger pan, pinch zoom and reset. Preserve the camera across quality changes and release the previous model's GPU resources.
 
-The proposed renderer, [Spark](https://sparkjs.dev/docs/overview/), uses Three.js and WebGL2. Its [SplatMesh](https://sparkjs.dev/docs/splat-mesh/) supports SPLAT input. Test it on the target phone first. Under memory pressure, lower the render resolution or switch to the light profile. Explain WebGL2 incompatibility and offer an optional video preview when available.
+Mount [SuperSplat Viewer](https://developer.playcanvas.com/user-manual/supersplat/developers/viewer-api/) inside a Vue component with `createViewer`. Use WebGL2 for the initial local renderer. Open the light scene when available and download the detailed model only on selection. See the [mobile design](MOBILE_ARCHITECTURE.md) for capture, progress, component lifetime and switching recovery.
 
 ## 3. Server reconstruction pipeline
 
@@ -100,7 +103,7 @@ The [classroom experiment](../results/metrics.json) sampled 31 frames from 15.61
 | Provisioning | Run [clone_anysplat.sh](../scripts/clone_anysplat.sh), [setup_env.sh](../scripts/setup_env.sh) and [download_weights.sh](../scripts/download_weights.sh) at deployment. Check the patch, both weight sets and CUDA before accepting jobs |
 | Frame extraction | Run [extract_frames.sh](../scripts/extract_frames.sh) in a fresh output directory. Check orientation metadata, decoding and usable frame count. Explain the square center crop during capture |
 | Inference | Use [run_infer.py](../scripts/run_infer.py) to sample up to 31 views across the entire clip. One pass predicts poses and Gaussians. Log selected indices and effective settings |
-| Packaging | Add a standalone converter that reads matching PLY and camera files, builds two profiles and publishes the manifest. Reuse raw outputs if packaging fails |
+| Packaging | Read matching PLY and poses, then publish profiles incrementally with SplatTransform. Reuse raw outputs for retries |
 | Diagnostics | The [official rendering script](../scripts/run_official_inference.sh) runs inference again. Keep it for offline checks and omit RGB and depth video generation from the request path |
 
 **Existing commands.** Run from the repository root on Linux. `JOB` denotes an absolute directory created by the server for one job with a validated input. These commands cover extraction and reconstruction.
@@ -115,51 +118,60 @@ FRAMES_DIR="$JOB/frames" envs/anysplat/bin/python scripts/run_infer.py \
 
 ## 4. Mobile asset and camera contract
 
-### 4.1 Converting PLY to a mobile asset
+### 4.1 From PLY to SOG
 
-**Keep the source PLY for repacking and evaluation. Send only the selected `.splat` file to the phone.** This project names its first encoding `splat32-v1`. It follows the [reference layout](https://github.com/antimatter15/splat/blob/main/convert.py) with headerless 32-byte records and little-endian floats. Adjust the initial budgets after device tests.
+Use [SplatTransform](https://developer.playcanvas.com/user-manual/splat-transform/) on the server to generate SOG v3. Build each profile independently from one canonical PLY after a single AnySplat pass. Publish the light asset while the server continues processing the detailed one. The phone loads one profile at a time.
 
-| Profile | Gaussian cap | Bytes at cap | Use |
+| Profile | Target Gaussians | Local sample bytes | Use |
 | --- | ---: | ---: | --- |
-| `lite` | 250,000 | 8,000,000 | Default on first open and fallback under memory pressure |
-| `standard` | 500,000 | 16,000,000 | Optional detail view |
-| Unpruned control | 4,062,946 | 130,014,272 | Offline estimate from the recorded classroom count |
+| `lite` | 250,000 | 3,091,391 | Default view and recovery on constrained devices |
+| `quality` | 1,000,000 | 11,816,262 | On-demand detail at the same viewpoint |
+| Full model | 4,071,524 | 37,380,471 | Offline SOG encoding control |
 
-These are calculated payloads of `32 × count` bytes. Network overhead and decoded memory are separate costs. Use the smaller of the valid count and profile budget.
+These values come from an independent local run in `outputs/local-31/` with a 276,864,049-byte source PLY, separate from the historical record in Section 3. Read actual bytes for the manifest because SOG size varies by scene. If a budget exceeds the available count, keep all valid entries. Publish just one file if both results would be identical.
 
-1. **Validate input.** Read properties by name from the [pinned exporter](https://github.com/InternRobotics/AnySplat/blob/5f5e208a7dd57d52e43ea0d553a95eab526e8775/src/model/ply_export.py). Check finite values and quaternion norms and log any rejections. The default export already retains only the constant spherical harmonic term (DC).
-2. **Establish a pruning baseline.** Select the top K by opacity with source index as a tie breaker. Compare against a spatial grid that reserves slots across occupied cells before filling the remaining budget by score. Record the grid and budget. Check for fewer holes in walls and distant desks at the same payload size.
-3. **Encode.** Use 12 bytes for position and 12 for linear scales obtained by exponentiating `scale_0..2`. Use four bytes each for RGBA and quaternion. Compute color as `clamp(0.5 + 0.282095 × DC, 0, 1)`. This pipeline exports mapped opacity. Validate its range and quantize directly, avoiding the extra sigmoid used by converters that expect logits. Normalize and quantize the rotation in target `w,x,y,z` order.
-4. **Check the result.** Use an anisotropic Gaussian of known orientation and translucent color patches to test rotation, color and alpha. Compare unpruned views at identical cameras. Reject empty files or lengths unequal to `count × 32`.
+1. Read properties by name from the [pinned exporter](https://github.com/InternRobotics/AnySplat/blob/5f5e208a7dd57d52e43ea0d553a95eab526e8775/src/model/ply_export.py). Check finite values, scales and quaternion norms. For this AnySplat export, follow the local experiment by converting linear opacity to the standard PLY logit and undoing the exporter's quaternion permutation to match gsplat. Skip this conversion on canonical files.
+2. Run the [two-step conversion](https://developer.playcanvas.com/user-manual/splat-transform/cli-reference/) in the private job directory. Use `--decimate-adaptive` to merge by local error, then encode SOG. Let the tool handle `opacity_linear` after decimation.
+3. Validate decoding, actual counts and byte sizes for each profile. Publish immutable assets, atomically replace the manifest and then update the SQLite revision and state. Revision 1 lists only the light asset and revision 2 adds the detailed asset. Keep unverified files private.
 
-### 4.2 Opening at a captured viewpoint
+```bash
+# Input is the validated canonical PLY for this job.
+splat-transform canonical.ply --decimate-adaptive 250000 lite.ply
+splat-transform --sog-version 3 lite.ply lite.sog
+# Publish lite after validation, then build quality from the same source.
+splat-transform canonical.ply --decimate-adaptive 1000000 quality.ply
+splat-transform --sog-version 3 quality.ply quality.sog
+```
 
-The [pose predictor](https://github.com/InternRobotics/AnySplat/blob/5f5e208a7dd57d52e43ea0d553a95eab526e8775/src/model/encoder/anysplat.py) returns a camera-to-world matrix `C` and normalized intrinsics. The [upstream renderer](https://github.com/InternRobotics/AnySplat/blob/5f5e208a7dd57d52e43ea0d553a95eab526e8775/src/model/decoder/decoder_splatting_cuda.py) inverts the pose at render time. Keep Gaussian world coordinates unchanged. The server converts the [OpenCV camera axes](https://github.com/InternRobotics/AnySplat/blob/5f5e208a7dd57d52e43ea0d553a95eab526e8775/src/model/encoder/vggt/utils/pose_enc.py) into viewer parameters once.
+### 4.2 Camera coordinates and initial view
 
-- Search outward from the middle frame for a valid view with adequate coverage. Set `position = C[:3,3]`, `forward = C[:3,2]` and `up = -C[:3,1]`.
-- Use median positive depth `d` among visible central Gaussians to set `target = position + d × forward` in relative scene units. Compute `fov_y_deg = degrees(2 × atan(0.5 / fy))` from the normalized focal length.
-- Compare first, middle and last views in a 448 × 448 viewport for orientation and mirroring. Update aspect ratio on screen rotation. Reset restores the manifest camera. Allow bounding-box framing for debugging and flag missing valid poses as camera errors for submitted jobs.
+The [pose predictor](https://github.com/InternRobotics/AnySplat/blob/5f5e208a7dd57d52e43ea0d553a95eab526e8775/src/model/encoder/anysplat.py) returns a camera-to-world matrix `C` and normalized intrinsics. The [upstream renderer](https://github.com/InternRobotics/AnySplat/blob/5f5e208a7dd57d52e43ea0d553a95eab526e8775/src/model/decoder/decoder_splatting_cuda.py) inverts it at render time.
+
+- Select a valid recorded view with good coverage. Take position `p = C[:3,3]`, forward direction `f = C[:3,2]` and median positive depth `d` of visible central Gaussians.
+- For the locally tested SOG path and SuperSplat Viewer 1.44.0, the server uses `T(x,y,z) = (-x,-y,z)` to match the viewer's load-time axis transform. Set `position = T(p)` and `target = T(p + d × f)`. From the square input's normalized focal length compute `fov = degrees(2 × atan(0.5 / fy))`. Pass these values directly to the viewer. Camera snapshots already use viewer coordinates.
+- Both profiles share one camera. Check first, middle and last views at 448 × 448 for orientation and mirroring, then test portrait and landscape on the phone. Recheck the coordinate convention when upgrading the exporter or viewer. Flag missing valid poses as camera errors.
 
 ### 4.3 Scene manifest
 
-This is an illustrative response. Both profiles share a coordinate frame and initial camera. Validate the schema, profile and byte length before loading. Ask for a client update on unknown formats.
+This example shows both profiles ready. `schema_version` identifies the contract. The per-job `revision` increases when a new profile becomes available. Keep existing URLs, byte counts and camera stable. Check job ID, format, profiles and lengths and discard stale responses.
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "job_id": "j_72ad",
-  "format": "splat32-v1",
+  "revision": 2,
+  "format": "sog",
+  "sog_version": 3,
   "default_profile": "lite",
   "profiles": [
-    {"id": "lite", "url": "/api/v1/jobs/j_72ad/assets/lite.splat", "count": 250000, "bytes": 8000000},
-    {"id": "standard", "url": "/api/v1/jobs/j_72ad/assets/standard.splat", "count": 500000, "bytes": 16000000}
+    {"id": "lite", "url": "/api/v1/jobs/j_72ad/assets/lite.sog", "count": 250000, "bytes": 3091391},
+    {"id": "quality", "url": "/api/v1/jobs/j_72ad/assets/quality.sog", "count": 1000000, "bytes": 11816262}
   ],
   "camera": {
-    "space": "three-world",
-    "position": [0, 0, 0],
-    "target": [0, 0, 1],
-    "up": [0, -1, 0],
-    "fov_y_deg": 58
+    "space": "playcanvas-world",
+    "position": [-0.085677, 0.001657, 0.017315],
+    "target": [-1.422685, -0.215859, 0.371005],
+    "fov": 54.592445
   }
 }
 ```
@@ -171,18 +183,18 @@ Prefix all relative routes with `/api/v1`. Each job belongs to the browser sessi
 | Method and path | Request and response |
 | --- | --- |
 | `POST /jobs` | Send multipart field `video` and an `Idempotency-Key` header. After storing the input and queuing the job, return `202` and `{"job_id":"j_72ad","state":"queued"}` |
-| `GET /jobs/{id}` | Return `job_id`, `state`, `updated_at` and `elapsed_ms`. Include `manifest_url` on success or `error.code` and `error.message` on failure |
-| `GET /jobs/{id}/manifest.json` | Return the JSON in Section 4 when ready or `409` during processing |
-| `GET /jobs/{id}/assets/{profile}.splat` | Stream the binary file with `Content-Length`. A download retry reuses the published result |
+| `GET /jobs/{id}` | Return `job_id`, `state`, `updated_at`, `elapsed_ms` and optional `queue_position` and `progress`. Include `manifest_url` and `manifest_revision` once available, `warning` for partial failure or `error.code` and `error.message` on failure |
+| `GET /jobs/{id}/manifest.json` | Return `409` before first publication, then the Section 4 JSON. Use `Cache-Control: no-store` for job status and manifest responses |
+| `GET /jobs/{id}/assets/{profile}.sog` | Stream the binary file with `Content-Length`. A download retry reuses the published result |
 
-**Normal progression** follows `queued → extracting → reconstructing → packing → ready`. The browser tracks upload and local loading separately. Poll every two seconds in the foreground, back off on network errors and stop at `ready`, `failed` or `expired`. Show stages during inference without estimating a percentage.
+Normal progression follows `queued → extracting → reconstructing → packing → ready`. Poll every two seconds in the foreground with backoff on network errors. While `packing`, open the published light model and continue polling from the viewer. At `ready` packaging has ended and at least one profile works. If the detailed asset fails, retain revision 1 and the light profile with `warning.code = QUALITY_FAILED`. Use `failed` only if no profile works. Stop polling on terminal states. Results later expire as `expired`.
 
 | Condition | Recovery |
 | --- | --- |
 | Interrupted or duplicate submission | Generate a key per clip selection before uploading. Reuse the job for a retry from the same session with that key. Return `409` if its content differs. Give each new selection a fresh key |
 | Invalid or oversized video | Enforce configurable size, duration and resolution limits. Check the codec and decoding. Return `413`, `415` or `422` with capture or conversion guidance |
-| Insufficient frames, memory exhaustion or packaging failure | Enter `failed` with `INSUFFICIENT_FRAMES`, `GPU_OOM` or `PACK_FAILED`. Permit a separate 16-frame retry after a memory failure and record the changed setting |
-| Worker restart or partial writes | Claim jobs in a SQLite transaction. On restart retain queued jobs, reconcile interrupted jobs with validated outputs and mark incomplete ones `WORKER_INTERRUPTED`. Validate files in a temporary directory on the same volume, rename it atomically and then mark the job `ready` |
+| Insufficient frames, memory exhaustion or light-profile failure | Enter `failed` with `INSUFFICIENT_FRAMES`, `GPU_OOM` or `PACK_FAILED`. Permit a separate 16-frame retry after a memory failure and record the changed setting |
+| Worker restart or partial writes | Claim jobs transactionally. Reconcile published manifests after restart. Reuse complete results and preserve a working light profile while resuming the detailed one. Report `WORKER_INTERRUPTED` if recovery fails without a usable asset |
 | Denied or expired access | Return `404` across sessions. For an expired job return `410` with `expired` to its owner and offer resubmission |
 
 ## 6. Repository layout and deployment
@@ -210,8 +222,8 @@ CV_project/
         ├── metrics.json
         └── published/
             ├── manifest.json
-            ├── lite.splat
-            └── standard.splat
+            ├── lite.sog
+            └── quality.sog
 ```
 
 - **Startup.** Replace the example values in [paths.example.env](../configs/paths.example.env) and export the variables explicitly. Check model code, weights and free storage. Start the worker, API and HTTPS gateway. Pin frontend dependencies and bundle static assets at build time.
@@ -221,11 +233,11 @@ CV_project/
 
 ## 7. Milestones and acceptance tests
 
-**Start by opening a real model on a phone.** The original video, PLY and poses are absent from this checkout. The [RGB](../samples/classroom_rgb.mp4) and [depth](../samples/classroom_depth.mp4) clips are visual references. Retrieve matching PLY and pose files from one run. If unavailable, run Section 3 on the original clip or a new short recording.
+**Start with a real scene on a phone.** Two classroom SOG files are available locally under `outputs/mobile-viewer-preview/` and excluded from Git. On another machine, follow Sections 3 and 4 to generate the assets and camera. Use the [RGB](../samples/classroom_rgb.mp4) and [depth](../samples/classroom_depth.mp4) clips for offline reference.
 
 | Milestone | Deliverable | Acceptance test |
 | --- | --- | --- |
-| M1 · Device viewer | Standalone converter, light asset, manifest and static viewer | Open a real scene on the target phone with the correct orientation. After disconnecting, all four camera actions work. Only `lite` is needed at this stage |
+| M1 · Device viewer | Vue viewer component, both SOG samples and manifest | Open at the correct orientation, preserve framing on a switch and interact and reset offline |
 | M2 · Automated reconstruction | Job API, single-GPU worker and two profiles | Two clips finish in order in isolated directories. Repeated submissions reuse a job. Invalid inputs and worker restarts give explicit outcomes |
 | M3 · Complete demo | Capture, upload, resume status, download and switch profiles | Go from a fresh recording to an interactive scene on one phone without copying files manually. A download interruption and retry reuse the reconstruction |
 | M4 · Evaluation and delivery | Comparisons, device recording, English documentation and slides | Reproduce configurations and raw metrics. Show capture, reconstruction, interaction and recovery. Cover background, system design, algorithms, experiments and references in the [course presentation](https://cslinzhang.github.io/home/CV/CV.htm). Use English comments in submitted code |
@@ -235,8 +247,8 @@ CV_project/
 | Question | Method | Measurements |
 | --- | --- | --- |
 | How long does the user wait? | Repeat cold and warm runs at least three times each with the same clip and network conditions. Time upload confirmation to first interaction on the phone and individual stages on the server | Median total time plus upload, queue, model loading, inference, export, packing, download and first-frame timings |
-| Where is quality lost? | Fix the cameras, viewport and renderer. Compare the DC-only PLY with unpruned encoded data, then compare pruning methods at 250k and 500k splats | Payload bytes, retained fraction, PSNR, SSIM and crops of desk edges and windows. This measures compression fidelity. Assess reconstruction accuracy separately with held-out real views |
+| Where is quality lost? | Fix the cameras, viewport and renderer. Compare the DC-only PLY with unpruned encoded data, then compare pruning methods at 250k and 1M splats | Payload bytes, retained fraction, PSNR, SSIM and crops of desk edges and windows. This measures compression fidelity. Assess reconstruction accuracy separately with held-out real views |
 | How smooth is interaction? | Prioritize the Redmi K70 Pro. Record device, browser, render dimensions and thermal conditions. Move along the same 30-second path per profile. Exclude idle and background time | Interactive FPS, P95 frame time, first-frame latency, crash and context-loss counts. Mark memory unavailable if measurement is unreliable |
 | What is the cost of fewer frames? | Sample 8, 16, 24 and 31 evenly spaced views over the same clip. Hold the packing budget fixed. [mem_test.py](../scripts/mem_test.py) uses the first N frames, so its records are a resource reference only | Inference time, peak GPU memory, Gaussian count and scene coverage |
 
-Choose the default profile from device measurements. If 500k offers better detail and stable interaction, consider promoting it. If 250k is unstable, reduce render dimensions and the Gaussian budget before adding multi-resolution loading. Retain raw measurements and parameters to explain the choice.
+Start with the light profile. Use device measurements to tune Gaussian budgets and render dimensions. Retain the raw measurements and parameters for each run.
