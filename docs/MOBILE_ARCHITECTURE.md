@@ -4,6 +4,8 @@
 
 > **Design decision** | Serve the first release over HTTPS. Embed SuperSplat Viewer directly in a Vue component. The server runs AnySplat and SplatTransform. The phone handles capture, transfer and local rendering. An Android APK is optional.
 
+> **Implemented** | The [viewer](../web/README.md) opens the two local classroom SOGs using the scene defined in `classroom.ts`. Capture, progress and fetching a manifest by job ID remain planned work.
+
 The user records a clip, reviews it and confirms the upload. The page reports upload progress, followed by server processing stages. As soon as the light model is ready, the user can open the scene. Once the detailed model is available, switching profiles **at the same viewpoint** reveals changes in desk edges, walls and distant details.
 
 ## 1. Three screens for one reconstruction
@@ -119,9 +121,9 @@ Share `useJobStatus` between the progress and viewer screens. Keep one poller pe
 
 ### 5.1 Component boundaries
 
-- `ViewerView.vue` receives a job ID, reads the manifest and owns profile selection, feedback and reset. `ProfilePicker.vue` lists the available profiles with actual sizes and Gaussian counts.
-- `useProfile.ts` handles requests, download progress, cancellation and rollback. Fetch only `GET /api/v1/jobs/{id}/assets/{profile}.sog` for the selected profile with Axios `responseType: 'blob'`. Check `blob.size === profile.bytes` before creating an object URL. Retrying a download reuses the reconstruction.
-- `SplatViewer.vue` receives `profile`, `objectUrl` and `camera`, emits `loading`, `first-frame` and `error`, and exposes `snapshot()`, `reset()` and `dispose()`. These methods belong to our wrapper. Keep viewer internals out of Pinia.
+- `ViewerView.vue` receives a scene and owns profile selection, feedback and reset. `ProfilePicker.vue` lists the available profiles with sizes and Gaussian counts. The job route will load the scene manifest once the API is available.
+- `useProfile.ts` handles requests, progress, cancellation and rollback. On a cache miss it fetches the selected URL using Axios with `responseType: 'blob'` and checks `blob.size === profile.bytes`. The API manifest will provide the URLs.
+- `SplatViewer.vue` creates an object URL in `show(profile, blob, camera)`, which resolves on the first frame. It exposes `snapshot()`, `freeze()` and `zoom()`, emits `lost` on graphics context loss and releases resources on unmount.
 
 Import the [Viewer API](https://developer.playcanvas.com/user-manual/supersplat/developers/viewer-api/) and its CSS inside the lazy viewer route. This mounting excerpt assumes a mounted `container` with nonzero dimensions and `position`, `target` and `fov` from the manifest or a camera snapshot. Supply `contentFilename` because a Blob URL lacks an extension.
 
@@ -170,7 +172,7 @@ sequenceDiagram
         S->>S: Save camera and destroy lite
         S->>S: Create quality with saved camera
         alt First frame rendered
-            S-->>V: Commit quality and release old Blob
+            S-->>V: Commit quality and cache compressed files
         else Decode or graphics failure
             S->>S: Destroy failed instance and restore lite from memory
             S-->>V: Report fallback
@@ -178,10 +180,10 @@ sequenceDiagram
     end
 ```
 
-1. Track `selectedProfile` and `activeProfile` separately. Keep the active scene interactive while displaying the requested profile and transfer progress. Reselecting the active profile cancels a pending switch. Tag requests with the job ID and a sequence number so only the latest selection can commit.
+1. Track `pending` and `active` separately. Keep the active scene interactive while displaying the requested profile and transfer progress. Reselecting the active profile cancels a pending switch. Each request owns an `AbortController`. Ignore results of cancelled requests.
 2. After validating the download, lock the selector and snapshot the camera **at that moment**. Use `viewer.app` to read the main camera's position `p`, unit forward vector `f` and `fov`. Restore the direction with `target = p + d × f`. Prefer the current focus distance for `d` when available. Otherwise use the initial camera-to-target distance. The fallback preserves framing but may shift the pivot of subsequent orbits.
-3. Destroy the old viewer before mounting the new one. Retain the previous compressed Blob temporarily, with a single decoded scene and canvas. Release the old Blob and URL after the new first frame. Retry a failed first load. For a failed switch, restore from the previous Blob and snapshot.
-4. **Reset** always returns to the manifest camera. After a switch the viewer's `resetCamera()` returns to its own starting snapshot. In that case remount the current Blob at the manifest pose without a network request. Use the built-in reset when the viewer was mounted at the original pose.
+3. Show the last rendered frame while destroying the previous viewer, revoking its URL and mounting the next one. Keep one decoded scene and canvas. Cache successful compressed downloads in memory with a 16 MiB budget, enough for both classroom files. Retry a failed first load. For a failed switch, restore from the previous Blob and snapshot.
+4. **Reset** remounts the current Blob at the initial scene pose without a network request. The built-in `resetCamera()` would return to the starting pose of this mount, which can be a snapshot taken at the last switch.
 5. On exit, cancel polling and transfers, detach listeners, call `destroy()`, revoke object URLs and drop references. Immediately destroy a stale handle if asynchronous initialization finishes after the page closes.
 
 ## 6. Failure handling and acceptance
@@ -193,11 +195,12 @@ sequenceDiagram
 | Detailed profile fails to build, transfer stops or file is incomplete | Retain the light profile. Retry recoverable requests only. Keep reconstruction and compression on the server |
 | WebGL2 unavailable, first frame times out or graphics context is lost | Explain the issue, stop waiting, release broken instances and offer a light-profile retry. Label any resolution reduction so it does not confound compression comparisons |
 
-**Evidence so far.** The local 31-view classroom experiment used SuperSplat Viewer 1.44.0, PlayCanvas 2.25.0 and SplatTransform 3.13.1. Both profiles rendered and responded to touch offline in desktop Chrome emulation. A separate mounting experiment preserved position, direction and field of view across `lite → quality → lite` after a drag and reset offline. The local samples in `outputs/mobile-viewer-preview/` are excluded from Git. These tests cover the renderer and switching approach only.
+**Evidence so far.** The local 31-view classroom experiment used SuperSplat Viewer 1.44.0, PlayCanvas 2.25.0 and SplatTransform 3.13.1. The local samples in `outputs/mobile-viewer-preview/` are excluded from Git. Run `npm test` in `web/` to reproduce the [viewer tests](../web/tests/viewer.spec.ts).
 
 **Implementation and acceptance order**
 
-- [ ] **Viewer first.** Load both samples in Vue. Switch back and forth ten times at a fixed view and check orientation, field of view and reset. Verify one canvas, no sustained memory growth and interaction after disconnecting.
+- [x] **Viewer.** Desktop Chrome touch emulation preserved position, direction and field of view over ten switches after orbit and pinch. Both profiles downloaded once. Switching, interaction and reset worked offline. Tests also cover cancellation, corrupt data, context loss and narrow screens in both orientations.
+- [ ] **Phone validation.** Check gestures, memory, graphics resource cleanup and thermal behavior over repeated switches on a handset.
 - [ ] **Capture and progress.** Test recording, cancellation, selection, retakes, upload and retry on Android Chrome. Verify that the first route requests no PlayCanvas, viewer code or SOG assets. Distinguish upload completion from server acceptance.
 - [ ] **Integration.** Record and open a scene on one phone. Open the light model while high quality is pending. Verify refresh, background recovery, interrupted switching and expiry. Network traces should show one reconstruction, no prefetch of the detailed model and no upload on switching.
 - [ ] **Performance.** Start with the Redmi K70 Pro. Record browser, canvas dimensions, first-frame and switching delays, interactive FPS and P95 frame time on the same 30-second path. Tune the budgets using phone results and retain raw data for both profiles.

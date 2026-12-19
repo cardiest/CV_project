@@ -3,7 +3,7 @@
 > **课程**：计算机视觉（2026 秋）
 > **选题**：6 — 3D Gaussian Splatting on Mobile Devices
 > **指导学长**：李林飞（Linfei Li）
-> **当前状态**　教室视频重建、SOG 压缩和独立查看器已有本地实验。手机端 Vue 应用、服务器自动化和真机测试仍在规划中。
+> **当前状态**　已完成教室视频重建、SOG 压缩和 [Vue 3DGS 查看页](web/README.md)。两档教室模型已通过桌面 Chrome 触屏模拟测试。相机采集、上传、任务服务和真机验收待完成。
 > **设计文档**　[手机端架构](docs/MOBILE_ARCHITECTURE.zh-CN.md) · [项目总架构](docs/ARCHITECTURE.zh-CN.md) · [Mobile architecture](docs/MOBILE_ARCHITECTURE.md)
 > **语言说明**：本文件为中文技术文档，课程最终提交的代码、注释、PPT 和报告需按页面要求使用英文。
 > **安全说明**：本文件不包含任何 SSH 密码、密钥或 API token；所有路径均为工程路径。
@@ -339,10 +339,10 @@ frames/classroom/depth.mp4   33.00 s, 448x448, 10 fps
    - 下载 `outputs/classroom_gaussians.ply`；
    - 用支持 3DGS PLY 的查看器打开，例如 SuperSplat（<https://superspl.at/editor>）、antimatter15/splat（<https://antimatter15.com/splat/>）或原版 3DGS 的 SIBR viewer；
    - 当前 PLY 有 406 万个高斯、约 264 MB，浏览器里可能较卡顿，可先做剪枝/降采样。
-3. **手机端查看方案**
-   - 服务器从同一次重建的 PLY 分别生成轻量和高清两档 SOG。
-   - 手机默认打开轻量版，用户可在同一视角切换到高清版。
-   - 独立查看器已通过桌面触屏模拟，真机上的流畅度与内存占用待测。详见[手机端架构](docs/MOBILE_ARCHITECTURE.zh-CN.md)。
+3. **交互式 3DGS 查看页**
+   - 在 `web/` 下运行 `npm ci` 和 `npm run dev`，打开终端显示的地址。开发和打包都需要本机 `outputs/mobile-viewer-preview/` 中的两份教室 SOG。详见[启动与手机访问](web/README.md)。
+   - 默认加载轻量版（25 万个高斯，3.09 MB）。点底部的高清版（100 万个高斯，11.82 MB）可在同一视角对比。两档均加载后，在当前页面断网仍可切换、旋转、缩放和复位。
+   - 单指旋转、双指平移、捏合缩放、轻点聚焦。右侧回转箭头恢复初始视角。真机流畅度与内存占用待测，详见[手机端架构](docs/MOBILE_ARCHITECTURE.zh-CN.md)。
 
 ---
 
@@ -585,6 +585,7 @@ project6-anysplat/
 ├── requirements.txt
 ├── .gitignore
 ├── configs/paths.example.env
+├── web/                         # Vue 3 + SuperSplat Viewer
 ├── scripts/
 │   ├── clone_anysplat.sh
 │   ├── setup_env.sh
@@ -699,7 +700,7 @@ $WORKDIR/
 
 1. **服务端打包**。将 AnySplat 导出的 PLY 标准化，接入 SplatTransform，先发布轻量版，再生成高清版。
 2. **采集与进度**。在手机上调用系统相机拍摄或选片，显示真实上传进度与服务器处理阶段。
-3. **手机查看器**。在 Vue 3 组件中集成 SuperSplat Viewer，验证同视角切档和离线交互。
+3. **手机查看器**。接入任务清单，在 Android 真机上验证切档、离线操作和内存占用。
 4. **指标**：模型体积、加载时间、手机 FPS、峰值内存；与原始渲染的 PSNR/SSIM/LPIPS；
 5. **采集改进**：教室拍两圈（高/低各一圈），覆盖更完整；关窗帘、锁曝光。
 

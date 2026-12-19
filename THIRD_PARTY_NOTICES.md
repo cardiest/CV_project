@@ -73,3 +73,15 @@ The datasets themselves are not redistributed in this repository.
 torchvision, xformers, torch_scatter, lightning, numpy, OpenCV, etc.
 These retain their own licenses; see each project's distribution. The main
 third-party model/code licenses that matter for this project are listed above.
+
+## Mobile viewer
+
+The Vue client uses [SuperSplat Viewer](https://github.com/playcanvas/supersplat-viewer)
+and [PlayCanvas](https://github.com/playcanvas/engine) for rendering. Both use
+the MIT license. The two classroom SOG files were prepared separately with
+[SplatTransform](https://github.com/playcanvas/splat-transform).
+
+The interface uses [Lucide](https://lucide.dev/) icons (ISC and MIT) and
+[Manrope](https://github.com/googlefonts/manrope) (SIL Open Font License 1.1).
+See `web/package-lock.json` for dependency versions. The production build
+includes third-party license texts in `dist/licenses.md`.

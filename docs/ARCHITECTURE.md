@@ -2,7 +2,7 @@
 
 [Mobile client](MOBILE_ARCHITECTURE.md) · [Chinese engineering notes](ARCHITECTURE.zh-CN.md) · [Existing pipeline](../README.md) · [Recorded metrics](../results/metrics.json)
 
-> **Design proposal** | Offline reconstruction and standalone SOG viewing have been tested. Vue integration, job automation and phone validation remain planned work.
+> **Status** | Offline reconstruction and the [Vue viewer](../web/README.md) with both classroom SOGs work in desktop Chrome with touch emulation. Capture, upload, job automation and phone validation remain planned work.
 
 **Capture once, upload once, then explore the downloaded scene on the phone.** The phone records a video and renders the result. The server estimates camera poses and reconstructs a 3D Gaussian scene. Once the scene has loaded, the phone GPU draws each new view without a network request.
 

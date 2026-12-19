@@ -4,6 +4,8 @@
 
 > **设计决策** ｜ 首版通过 HTTPS 网页访问。Vue 组件直接集成 SuperSplat Viewer。服务器运行 AnySplat 和 SplatTransform，手机只负责采集、传输和本地渲染。Android APK 为可选交付。
 
+> **已实现** ｜ [查看页](../web/README.md) 使用本机两份教室 SOG。当前单页入口直接打开教室，使用 `classroom.ts` 中的静态场景数据。下表中的采集页、进度页和按任务查询清单的功能留待联调。
+
 用户在手机上拍一段视频，预览后确认上传。页面依次显示上传进度和服务器处理阶段。轻量模型一旦就绪，用户就能进入场景。高清版生成后可以在**同一视角**切换两档，观察桌椅边缘、墙面和远处细节的变化。
 
 ## 1. 三个页面完成一次重建
@@ -119,9 +121,9 @@ web/src/
 
 ### 5.1 组件边界
 
-- `ViewerView.vue` 接收任务 ID，读取清单，控制压缩档位、提示和复位按钮。`ProfilePicker.vue` 根据实际清单显示档位、大小和高斯数。
-- `useProfile.ts` 管理模型请求、下载进度、取消和回退。每次选择只请求 `GET /api/v1/jobs/{id}/assets/{profile}.sog`。Axios 使用 `responseType: 'blob'`。校验 `blob.size === profile.bytes` 后创建对象 URL，重试模型下载不触发重建。
-- `SplatViewer.vue` 接收 `profile`、`objectUrl` 和 `camera`，向父级报告 `loading`、`first-frame`、`error`，暴露 `snapshot()`、`reset()`、`dispose()`。这些方法属于本项目封装。查看器内部状态不放入 Pinia。
+- `ViewerView.vue` 接收场景数据，控制压缩档位、提示和复位按钮。`ProfilePicker.vue` 显示档位、大小和高斯数。接入服务器后，由任务路由加载场景清单。
+- `useProfile.ts` 管理请求、进度、取消和回退。未命中页面缓存时，Axios 用 `responseType: 'blob'` 读取所选档位的 URL，校验 `blob.size === profile.bytes`。联调时 URL 由任务清单提供。
+- `SplatViewer.vue` 的 `show(profile, blob, camera)` 创建对象 URL，首帧就绪才完成。组件还提供 `snapshot()`、`freeze()` 和 `zoom()`，通过 `lost` 事件报告图形上下文丢失，卸载时释放资源。
 
 在懒加载的查看页内引入 [Viewer API](https://developer.playcanvas.com/user-manual/supersplat/developers/viewer-api/) 和样式。下面只展示挂载所需的参数。`container` 是已挂载且宽高非零的元素，`position`、`target`、`fov` 来自清单或切档时的快照。Blob URL 缺少文件后缀，需要显式提供 `contentFilename`。
 
@@ -170,7 +172,7 @@ sequenceDiagram
         S->>S: Save camera and destroy lite
         S->>S: Create quality with saved camera
         alt First frame rendered
-            S-->>V: Commit quality and release old Blob
+            S-->>V: Commit quality and cache compressed files
         else Decode or graphics failure
             S->>S: Destroy failed instance and restore lite from memory
             S-->>V: Report fallback
@@ -178,10 +180,10 @@ sequenceDiagram
     end
 ```
 
-1. 将 `selectedProfile` 与 `activeProfile` 分开。新下载开始时保留当前画面，显示目标档位和下载进度。重复选当前档位时取消待处理的切换。请求以任务 ID 和递增序号标记，只接受最后一次选择。
+1. 将待载入的 `pending` 与正在显示的 `active` 分开。新下载开始时保留当前画面，显示目标档位和下载进度。重选当前档位时取消切换。每次请求都有独立的 `AbortController`，忽略已取消的结果。
 2. 下载完成且校验通过后锁住切换按钮，记录**此刻**的镜头。通过 `viewer.app` 获取主相机位置 `p`、单位前向 `f` 和 `fov`，用 `target = p + d × f` 恢复观察方向。`d` 优先取当前可用的对焦距离，取不到时使用初始镜头到目标的距离。该回退能保持画面方向，后续环绕中心可能有偏差。
-3. 销毁旧 Viewer，再挂载新 Viewer。切换期间短暂保留上一档压缩 Blob，始终只保留一个解码后的场景和一个画布。新首帧成功后释放旧 Blob 和 URL。首次加载失败可重试，切档失败则用旧 Blob 和快照恢复。
-4. **复位**始终回到清单中的拍摄镜头。若本次挂载使用了切档快照，内置 `resetCamera()` 会回到该快照。此时用当前 Blob 和清单镜头重新挂载，无需网络。未改过初始镜头时可直接调用内置复位。
+3. 用上一帧遮住切换过程，销毁旧 Viewer 并撤销旧 URL，再挂载新 Viewer。只保留一个解码后的场景和一个画布。页面用 16 MiB 缓存已成功加载的压缩文件，足以保留两档教室 SOG。首次加载失败可重试，切档失败则用旧 Blob 和快照恢复。
+4. **复位**使用当前 Blob 和场景初始镜头重新挂载，无需网络。内置 `resetCamera()` 会回到本次挂载的起始快照，该快照可能来自上次切档。
 5. 页面卸载时取消轮询和下载，解绑监听，调用 `destroy()`，撤销对象 URL 并释放引用。若异步创建在退出后才完成，立即销毁返回的过期实例。
 
 ## 6. 异常与验收
@@ -193,11 +195,12 @@ sequenceDiagram
 | 高清包生成失败、下载中断或文件不完整 | 保留轻量版。只重试可恢复的请求，首版不在手机上重建或重新压缩 |
 | WebGL2 不可用、首帧超时或上下文丢失 | 明确提示原因，停止等待。释放失效实例，允许重试轻量版。若需降低分辨率，应标明变化，避免把渲染分辨率差异算作压缩损失 |
 
-**已有证据。** 本地 31 帧教室实验使用 SuperSplat Viewer 1.44.0、PlayCanvas 2.25.0、SplatTransform 3.13.1。桌面 Chrome 触屏模拟中，两档均能离线显示和交互。另一次独立挂载测试在拖动后执行 `lite → quality → lite`，位置、方向和视场角保持一致，复位无需联网。样本位于本机 `outputs/mobile-viewer-preview/`，未纳入 Git。这些实验只覆盖渲染器与切档方案。
+**已有证据。** 本地 31 帧教室实验使用 SuperSplat Viewer 1.44.0、PlayCanvas 2.25.0、SplatTransform 3.13.1。样本位于本机 `outputs/mobile-viewer-preview/`，未纳入 Git。可在 `web/` 运行 `npm test` 复现[查看页测试](../web/tests/viewer.spec.ts)。
 
 **开发与验收顺序**
 
-- [ ] **先做查看页。** 用两份本地样本接入 Vue。固定视角来回切换 10 次，核对画面朝向、视场角和复位。确认同时仅有一个画布、无持续内存增长，加载后断网仍能操作。
+- [x] **查看页。** 桌面 Chrome 触屏模拟中旋转、捏合后切档 10 次，位置、方向和视场角一致。两档各下载一次，断网后可切换、操作与复位。测试覆盖下载取消、损坏文件回退、图形上下文丢失和小屏横竖屏。
+- [ ] **真机查看。** 检查触控、连续切档的内存变化、图形资源回收与温升。
 - [ ] **再做采集和进度。** 在 Android Chrome 真机上验证拍摄、取消、选片、重拍、上传和失败重试。检查首页没有加载 PlayCanvas、Viewer 或 SOG。上传完成与服务器确认分开显示。
 - [ ] **最后联调。** 同一台手机从拍摄走到显示。轻量版先打开，高清版随后可选。检查刷新、后台恢复、切档中断和过期。网络记录应显示一次重建、无高清预取、切档不重新上传。
 - [ ] **记录性能。** 优先使用 Redmi K70 Pro，记录浏览器、画布尺寸、首帧时间、切档时间、30 秒同轨迹交互 FPS 和 P95 帧耗时。按真机结果调整预算，保留两档原始数据。

@@ -29,3 +29,8 @@ outputs/
 # Keep small documentation samples
 !samples/*.mp4
 !samples/*.jpg
+
+# Mobile viewer
+/web/node_modules/
+/web/dist/
+/web/test-results/
