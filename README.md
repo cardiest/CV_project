@@ -3,6 +3,7 @@
 > **课程**：计算机视觉（2026 秋）
 > **选题**：6 — 3D Gaussian Splatting on Mobile Devices
 > **指导学长**：李林飞（Linfei Li）
+> **公网入口**　[https://3d.wyrnm.top](https://3d.wyrnm.top) 由本机 GPU 服务经 frp 提供。电脑开机联网且服务运行时可上传和重建。启动与停止方式见[部署说明](docs/PUBLIC_DEPLOYMENT.zh-CN.md)。
 > **当前状态**　[手机 Web 应用](web/README.md)已接入系统相机入口、选片预览、上传、任务进度和双档 3DGS 查看。桌面 Chrome 已实传教室视频并完成本机 GPU 重建。手机原生相机唤起和真机性能待验收。
 > **设计文档**　[手机端架构](docs/MOBILE_ARCHITECTURE.zh-CN.md) · [项目总架构](docs/ARCHITECTURE.zh-CN.md) · [公网部署与数据清理](docs/PUBLIC_DEPLOYMENT.zh-CN.md) · [Mobile architecture](docs/MOBILE_ARCHITECTURE.md)
 > **语言说明**：本文件为中文技术文档，课程最终提交的代码、注释、PPT 和报告需按页面要求使用英文。

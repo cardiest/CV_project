@@ -6,10 +6,28 @@ from pathlib import Path
 
 import uvicorn
 from fastapi.responses import FileResponse
+from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
 
 from .app import ROOT, app
 from .linkcheck import install_linkcheck
+
+
+class PublicFiles(StaticFiles):
+    """Only look up known build outputs, even for paths invalid on Windows."""
+
+    def __init__(self, dist):
+        super().__init__(directory=dist)
+        self.paths = {"index.html", "mark.svg", "sw.js", "licenses.md"}
+        self.paths.update(
+            str(asset.relative_to(dist)) for asset in (dist / "assets").glob("*")
+            if asset.suffix in {".js", ".css", ".woff2", ".jpg", ".wasm", ".sog"} and asset.is_file()
+        )
+
+    async def get_response(self, path, scope):
+        if path not in self.paths:
+            raise HTTPException(404)
+        return await super().get_response(path, scope)
 
 
 def install_site(application, dist, *, diagnostics=True):
@@ -18,10 +36,6 @@ def install_site(application, dist, *, diagnostics=True):
         raise RuntimeError("Build the mobile site first with npm run build --prefix web")
     if diagnostics:
         install_linkcheck(application)
-    else:
-        @application.get("/network.html", include_in_schema=False, status_code=404)
-        def disabled():
-            return None
 
     @application.get("/", include_in_schema=False)
     @application.get("/library", include_in_schema=False)
@@ -31,7 +45,8 @@ def install_site(application, dist, *, diagnostics=True):
         return FileResponse(index, headers={"Cache-Control": "no-store"})
 
     # Only built assets are public. API and job data stay behind the API routes.
-    application.mount("/", StaticFiles(directory=dist), name="site")
+    files = StaticFiles(directory=dist) if diagnostics else PublicFiles(dist)
+    application.mount("/", files, name="site")
 
 
 def main():

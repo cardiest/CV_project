@@ -36,7 +36,7 @@ export default defineConfig({
         source: worker.replace('__BUILD_ID__', version).replace('__SHELL_FILES__', files) })
     },
   }],
-  define: { 'import.meta.env.HAS_CLASSROOM': samples.every(file => existsSync(file)) },
+  define: { 'import.meta.env.HAS_CLASSROOM': process.env.PUBLIC_BUILD !== '1' && samples.every(file => existsSync(file)) },
   cacheDir: process.env.PLAYWRIGHT_TEST ? 'node_modules/.vite-test' : 'node_modules/.vite',
   // Discover the lazy viewer ahead of time. Vite can otherwise reload the job
   // page while a user enters the viewer for the first time.

@@ -46,9 +46,17 @@ class JobTest(unittest.TestCase):
             dist = Path(folder)
             (dist / "index.html").write_text("mobile")
             (dist / "network.html").write_text("diagnostics")
+            (dist / "assets").mkdir()
+            (dist / "assets/viewer.js").write_text("viewer")
+            (dist / "assets/old.log").write_text("private")
+            (dist / "sw.js").write_text("worker")
             site = FastAPI()
             install_site(site, dist, diagnostics=False)
             with TestClient(site) as client:
+                self.assertEqual(client.get("/sw.js").text, "worker")
+                self.assertEqual(client.get("/assets/viewer.js").text, "viewer")
+                self.assertEqual(client.get("/assets/old.log").status_code, 404)
+                self.assertEqual(client.get("/:pathMatch(.*)*").status_code, 404)
                 self.assertEqual(client.get("/network.html").status_code, 404)
                 self.assertEqual(client.get("/api/v1/link-test").status_code, 404)
 

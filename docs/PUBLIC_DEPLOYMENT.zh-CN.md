@@ -1,9 +1,9 @@
-# 手机 3DGS 公网部署准备
+# 手机 3DGS 公网部署与运行
 
-现有服务可继续在可信局域网使用。公网方案只需要本机的 GPU 服务、frpc 和一台运行 frps 的中转服务器。域名、证书和中转服务器准备好后再执行以下步骤。仓库中没有私钥、隧道凭据或公网地址。
+公网入口为 [https://3d.wyrnm.top](https://3d.wyrnm.top)。中转机运行 frps，Windows 电脑运行 frpc、Caddy 和单卡重建服务。只有这台电脑开机、联网且服务运行时，手机才能提交和下载新任务。已经完整缓存的模型可在原浏览器离线重开。
 
 ```text
-手机 HTTPS → 公网服务器 TCP 443 → frps ⇄ frpc → 127.0.0.1:8443 → 同一个 FastAPI 进程
+手机 HTTPS → 公网服务器 TCP 443 → frps ⇄ frpc → Caddy 127.0.0.1:8443 → FastAPI 127.0.0.1:8417
 ```
 
 HTTPS 在 GPU 电脑终止。中转服务器只转发 TCP。网页、API、上传、下载使用同一域名，不需要给用户增加登录、邀请码或设置页面。知道地址的人都能提交视频并消耗算力。现有匿名会话 cookie 隔离各浏览器的任务，不能防止公开服务被占满。只在需要演示时运行隧道。
@@ -11,21 +11,28 @@ HTTPS 在 GPU 电脑终止。中转服务器只转发 TCP。网页、API、上�
 ## 上线条件
 
 1. 域名解析到中转服务器，服务器 TCP 443 空闲，可供 frps 绑定。另需 TCP 7000 供 frpc 连接。若已有网关占用 443，先协调入口。无需开放本机端口、开发服务或数据库。
-2. 为该域名准备受手机信任的证书链和 PEM 私钥，放在 GPU 电脑的仓库外。可用 DNS 验证申请证书。续签后在无任务时重启服务。本方案只接受 HTTPS，不开 80 端口。
+2. 在本机 `%LOCALAPPDATA%\Programs\Caddy\caddy.exe` 安装 [Caddy](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)。通过 [TLS-ALPN-01](https://letsencrypt.org/docs/challenge-types/#tls-alpn-01-challenge) 在 TCP 443 完成域名验证。[Caddyfile](../deploy/Caddyfile) 禁用 HTTP 验证和跳转，不需要开启 80。Caddy 自动申请及续期证书，须在原 Windows 用户下运行并保留 `%APPDATA%\Caddy` 中的证书和私钥。续期期间需保持隧道在线。
 3. 两端使用来源可信、系统允许的同版本 frp，支持 [tokenSource 文件](https://gofrp.org/en/docs/features/common/authentication/) 和 [配置模板](https://gofrp.org/en/docs/features/common/configure/)。由运维生成随机长令牌，两端各保存一份相同的非空内容，仅运行账户可读。它只用于连接隧道。避免把令牌放在命令行、前端、Git 或聊天中。
 4. 先按[服务器说明](../server/README.md)装好推理环境与依赖。一个作业目录只能由一个服务进程管理。一台 GPU 只运行一个重建服务。正式启用前先停掉原局域网实例。下例使用独立目录隔开旧测试数据。
 
-## 本机
+## 启动和停止公网服务
 
-在项目根目录运行。先将证书路径和服务器地址换成实际值。不要把证书放进 `web/public` 或 `web/dist`。如不希望公开教室演示模型，在不含 `outputs/mobile-viewer-preview/classroom-*.sog` 的干净工作区构建并核对产物。内置示例和首页预览图是公开静态资源。
+在项目根目录运行下面的命令。`data/public.domain` 只填域名，`data/frp.server` 只填中转服务器主机名或 IP，`data/frp.token` 存隧道令牌。三个文件均已忽略。首次运行自动构建，随后直接复用 `data/public-web`。前端代码变更后应先停止服务，等待退出，再带 `-Build` 启动。
 
 ```powershell
-npm run build --prefix web
-$env:JOBS_DIR = Join-Path (Get-Location) 'data/public-jobs'
-./envs/anysplat/Scripts/python.exe -m server.preview --port 8443 --certfile C:\certs\fullchain.pem --keyfile C:\certs\privkey.pem
+./deploy/Start-Public.ps1
 ```
 
-开启 HTTPS 后只监听回环地址，关闭附加开发端口、测速接口和测速页。服务端直接判断 HTTPS 并设置 Secure cookie，忽略客户端提供的代理头。不要把开发端口或仓库根目录转发到公网。
+[启动脚本](../deploy/Start-Public.ps1) 在后台运行 [server.public](../server/public.py)，等待域名 HTTPS 检查通过。Windows 不设置开机自启。`./deploy/Start-Public.ps1 -Stop` 通知服务停止接收新请求，队列排空后释放隧道。已启动的实例无需另行启动 frpc 或 Caddy。
+
+| 排查内容 | 路径 |
+| --- | --- |
+| 隧道注册、掉线重连 | `data/relay/frpc.log` |
+| ACME 验证、签发和续期 | `data/relay/caddy.log` |
+| 启动错误、Python 异常 | `data/relay/service.err.log` |
+| 公网任务和传输日志 | `data/public-jobs/access.log` |
+
+公网构建保留首页预览图，不打包教室 SOG，测速和开发接口关闭。应用仅信任来自回环的代理头。公网任务与旧的 `data/jobs` 分开保存。不要将仓库、日志、凭据或作业目录映射为静态网站。
 
 ## 隧道
 
@@ -55,7 +62,7 @@ systemctl enable --now frps
 | `data/frp.server` | 单行中转服务器 IP 或主机名，不带协议和端口。设置了 `FRP_SERVER` 时使用环境变量 |
 | `data/frp.token` | 与服务器一致的隧道令牌，仅当前用户可读 |
 
-`data/` 不进入 Git。若安全软件告警，请核对来源和本机安全审核结果。仅当客户端获准运行后再启动。配置检查不会连接中转服务器。准备好正式证书并启动本机 HTTPS 服务后，在项目根目录另开一个 PowerShell，执行 [Start-Frpc.ps1](../deploy/Start-Frpc.ps1)。脚本在前台运行，按 Ctrl+C 断开隧道。
+`data/` 不进入 Git。若安全软件告警，请核对来源和本机安全审核结果。仅当客户端获准运行后再启动。以下[单独启动客户端的命令](../deploy/Start-Frpc.ps1)仅用于独立调试，配置检查不会连接中转服务器。请勿与公网启动脚本同时运行。
 
 ```powershell
 ./deploy/Start-Frpc.ps1 -VerifyOnly

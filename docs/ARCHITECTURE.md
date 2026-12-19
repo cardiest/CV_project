@@ -47,7 +47,7 @@ flowchart TB
 | Model packer | Python, plyfile, Node.js, SplatTransform | Normalize PLY, derive the camera and publish decimated SOG profiles |
 | Offline evaluation | gsplat, phone browser | Compare fixed views and measure loading and interaction for the presentation |
 
-Deploy on one GPU host. Uvicorn terminates HTTPS and serves the static app and same-origin `/api/v1/` with FastAPI. A TCP tunnel can relay public port 443 to the local HTTPS listener. Keep model weights out of the API process. A separate worker runs one GPU job at a time to bound peak memory while the phone can still poll. The worker calls the packer, which can also run independently on an existing PLY.
+An frp tunnel forwards public TCP port 443 to Caddy on the GPU host. Caddy terminates HTTPS, manages the certificate and forwards requests over loopback to FastAPI for the static site and same-origin `/api/v1/`. Keep model weights out of the API process. A separate worker runs one GPU job at a time to bound peak memory while the phone can still poll. The worker calls the packer, which can also run independently on an existing PLY.
 
 ## 2. One reconstruction job
 

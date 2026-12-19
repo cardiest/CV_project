@@ -31,9 +31,11 @@ binds 127.0.0.1:8016 for Vite development. Use `--api-port 0` to disable
 the extra listener. Run only one process against a given jobs directory.
 For API-only development start `python -m uvicorn server.app:app --host
 127.0.0.1 --port 8016 --timeout-keep-alive 25` and run Vite separately.
-For public deployment use [HTTPS over an frp TCP tunnel](../docs/PUBLIC_DEPLOYMENT.zh-CN.md).
-Pass `--port 8443 --certfile fullchain.pem --keyfile privkey.pem` with the
-default loopback host. This disables the extra listener and diagnostics.
+For [public deployment](../docs/PUBLIC_DEPLOYMENT.zh-CN.md), use
+`./deploy/Start-Public.ps1` from the project root on the GPU host.
+It starts frpc and Caddy for automatic HTTPS and serves the public build
+on loopback port 8417 with separate job storage. Public mode disables the
+development listener and diagnostics. Use `-Stop` to drain and shut down.
 
 ## Behavior and limits
 
