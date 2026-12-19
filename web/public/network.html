@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/mark.svg" type="image/svg+xml">
+<title>局域网测速 · SplatCam</title>
+<style>
+*{box-sizing:border-box}body{background:#111412;color:#f5f7f5;font:16px/1.55 system-ui,sans-serif;margin:0}
+main{max-width:520px;margin:0 auto;padding:30px 21px}a{color:#ccfa68;text-decoration:none;font-weight:700}
+h1{margin:34px 0 8px;letter-spacing:-.04em;font-size:30px}p{color:#bdc7c0;margin:8px 0 24px;font-size:14px}
+dl{padding:2px 16px;border:1px solid #ffffff19;border-radius:20px;background:#1c201e}
+dl div{display:flex;align-items:center;justify-content:space-between;padding:19px 0;border-top:1px solid #ffffff1a}
+dl div:first-child{border-top:none}dd{color:#ccfa68;margin:0;font-weight:700;font-variant-numeric:tabular-nums}
+button{border:0;border-radius:16px;padding:17px;background:#ccfa68;color:#10160e;width:100%;font:700 17px system-ui;cursor:pointer}
+button:disabled{opacity:.6}small{display:block;margin-top:14px;color:#aebbb2}
+</style>
+</head>
+<body>
+<main>
+<a href="/">← SplatCam</a>
+<h1>局域网测速</h1>
+<p>只在手机和当前服务器之间传输约 1.5 MiB 随机数据。无需选片，不创建重建任务。测试期间请保持页面在前台。</p>
+<dl>
+<div><dt>往返延迟</dt><dd id="ping">—</dd></div>
+<div><dt>电脑 → 手机</dt><dd id="down">—</dd></div>
+<div><dt>手机 → 电脑</dt><dd id="raw">—</dd></div>
+<div><dt>模拟视频上传</dt><dd id="form">—</dd></div>
+</dl>
+<p role="status" id="result">模拟上传与视频使用相同的表单格式，服务器只统计接收量。</p>
+<button id="run">开始测速</button>
+<small>速率包含请求往返时间。服务器只记录测试耗时和字节数。</small>
+</main>
+<script>
+const element = id => document.getElementById(id)
+const api = '/api/v1/link-test'
+const size = 512 * 1024
+async function measure(path, body, expected, limit = 17000) {
+  const start = performance.now()
+  const response = await fetch(api + path, {method: body ? 'POST' : 'GET', body,
+    cache: 'no-store', signal: AbortSignal.timeout(limit)})
+  if (!response.ok) throw Error(String(response.status))
+  if (body) {
+    if ((await response.json()).bytes < size) throw Error('Incomplete')
+  } else if ((await response.arrayBuffer()).byteLength !== expected) throw Error('Incomplete')
+  return Math.max(1, Math.round(performance.now() - start))
+}
+function speed(ms) {
+  const rate = size / ms
+  return rate > 1000 ? (rate / 1000).toFixed(2) + ' MB/s' : Math.round(rate) + ' KB/s'
+}
+element('run').onclick = async () => {
+  const button = element('run')
+  button.disabled = true
+  for (const id of ['ping', 'down', 'raw', 'form']) element(id).textContent = '—'
+  element('result').textContent = '正在检测连接…'
+  const data = new Uint8Array(size)
+  for (let i = 0; i < size; i += 65536) crypto.getRandomValues(data.subarray(i, i + 65536))
+  const form = new FormData()
+  form.append('video', new Blob([data], {type:'video/mp4'}), 'probe.mp4')
+  try {
+    const times = []
+    for (let i = 0; i < 3; i++) times.push(await measure('', undefined, 0, 5000))
+    const ping = times.sort((a,b) => a - b)[1]
+    element('ping').textContent = ping + ' ms'
+    let down = -1
+    try {
+      down = await measure('?download=true', undefined, size)
+      element('down').textContent = speed(down)
+    } catch { element('down').textContent = '未完成' }
+    for (const [id, body] of [['raw', data], ['form', form]]) {
+      element('result').textContent = id === 'raw' ? '正在测试手机发送速度…' : '正在模拟表单上传…'
+      try {
+        const ms = await measure('?ping_ms=' + ping + '&download_ms=' + down, body)
+        element(id).textContent = speed(ms)
+      } catch { element(id).textContent = '未完成' }
+    }
+    element('result').textContent = '测试结束。可更换网络后对比结果。'
+  } catch { element('result').textContent = '无法连接，检查 Wi-Fi 和服务器地址后重试。' }
+  finally { button.disabled = false; button.textContent = '重新测速' }
+}
+</script>
+</body>
+</html>

@@ -17,7 +17,7 @@ The user records a clip, reviews it and confirms the upload. The page reports up
 | Library `/library` | Local jobs, newest first, with capture name or scene ID, status and elapsed time | Filter by state, return to progress or open a scene |
 | Viewer `/jobs/:id/view` | Full available canvas, light / high quality selector, reset and back. Show active Gaussian count and file size | Look with one finger, pan with two, pinch to move, toggle Fly or Orbit, compare and reset |
 
-Link to the library from the capture and progress screens. Show a resume action for the current tab’s job. Preview and upload share this screen until the API returns `202`. Load the viewer route on demand. Update the canvas dimensions and safe-area insets on orientation changes and keep buttons outside the gesture region.
+Link to the library from the capture and progress screens. Open a previous job from the library or use **New capture** there to return to the capture screen. Preview and upload share the capture screen until the API returns `202`. Load the viewer route on demand. Update the canvas dimensions and safe-area insets on orientation changes and keep buttons outside the gesture region.
 
 ```mermaid
 flowchart TB

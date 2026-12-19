@@ -8,12 +8,14 @@ from fastapi.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 
 from .app import ROOT, app
+from .linkcheck import install_linkcheck
 
 
 def install_site(application, dist):
     index = dist / "index.html"
     if not index.is_file():
         raise RuntimeError("Build the mobile site first with npm run build --prefix web")
+    install_linkcheck(application)
 
     @application.get("/", include_in_schema=False)
     @application.get("/library", include_in_schema=False)

@@ -55,7 +55,10 @@ and scheme at the reverse proxy.
   validation times and the final outcome. The body count includes multipart
   headers. Neither the filename, video contents, session cookie nor retry key
   appears in the log. A stall before body completion and a long validation
-  require different investigations. The log rotates at 2 MB with two backups.
+  require different investigations. A 75-second wait for the next body chunk
+  ends the upload with HTTP 408 and closes the connection. This does not
+  set a duration limit on a transfer that is making progress. The log rotates
+  at 2 MB with two backups.
 - `POST /api/v1/jobs` expects a multipart `video` and `Idempotency-Key`.
   MP4/MOV, H.264 or HEVC, 1–60 seconds, up to 4096 × 2160 pixels and
   200 MiB. The API checks the stream with FFmpeg, saves the uploaded file
@@ -74,6 +77,22 @@ and scheme at the reverse proxy.
 - On startup queued jobs resume. Interrupted jobs with a published Lite
   keep that result. Other interrupted work reports a failure. Stop the
   process before maintaining its data directory.
+
+## Compare phone and server throughput
+
+With `server.preview` running, open `/network.html` on the phone and tap
+the test button. This measures three short requests, a 512 KiB download
+and two uploads of the same random 512 KiB block, once raw and once inside
+a multipart form. No clip, job, model or GPU is involved. The screen
+reports end-to-end times including the request round trip. The server
+records body receipt times and the browser's ping and download times in
+`data/jobs/access.log` under `link_test`. The test limits each upload to
+15 seconds. A short transfer cannot establish sustained throughput.
+
+Compare the same phone on the PC hotspot and a separate LAN. Slow results
+for both uploads point to a shared transport or client problem. If both
+are fast but a longer video stalls, check sustained throughput, file
+access and phone backgrounding. Use the IP for the selected adapter.
 
 ## Check the API
 

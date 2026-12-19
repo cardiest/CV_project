@@ -6,13 +6,15 @@ import secrets
 from time import perf_counter
 
 from starlette.datastructures import Headers
+from starlette.formparsers import MultiPartException
 
 log = logging.getLogger("mobile.jobs")
 
 
 class UploadLog:
-    def __init__(self, app):
+    def __init__(self, app, idle_seconds=75):
         self.app = app
+        self.idle_seconds = idle_seconds
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != "/api/v1/jobs":
@@ -51,7 +53,18 @@ class UploadLog:
 
         async def observe():
             nonlocal last, received, complete, disconnected
-            message = await receive()
+            if complete or disconnected:
+                return await receive()
+            try:
+                # A phone may disappear without sending FIN/RST. Limit each
+                # wait for new bytes, not the duration of a slow transfer.
+                message = await asyncio.wait_for(receive(), self.idle_seconds)
+            except asyncio.TimeoutError:
+                report("idle_timeout")
+                state["upload_expired"] = True
+                # The multipart parser closes partial temporary files for
+                # this exception. The guard maps the parse error to HTTP 408.
+                raise MultiPartException("Upload inactive")
             if message["type"] == "http.disconnect":
                 disconnected = True
                 if not complete:

@@ -2,8 +2,8 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  Video, FolderOpen, ArrowUpFromLine, CircleHelp, X, Box, ArrowUpRight, Film, ChevronRight,
-  Scan, MoveHorizontal, Layers, RotateCcw, LoaderCircle, CircleAlert, Clock3,
+  Video, FolderOpen, ArrowUpFromLine, CircleHelp, X, Box, ArrowUpRight, Film,
+  Scan, MoveHorizontal, Layers, RotateCcw, LoaderCircle, CircleAlert,
 } from '@lucide/vue'
 import classroomPhoto from '../../../samples/preview.jpg'
 import BrandBar from '../BrandBar.vue'
@@ -77,10 +77,7 @@ async function send() {
               <button class="action primary" @click="camera?.click()"><Video />{{ tr('拍摄视频','Record video') }}</button>
               <button class="action secondary" @click="library?.click()"><FolderOpen />{{ tr('选择本地视频','Choose local video') }}</button>
             </div>
-            <RouterLink v-if="job.id" :to="'/jobs/' + job.id" class="resume">
-              <Clock3 />{{ tr('继续上次任务','Resume last job') }}<ChevronRight />
-            </RouterLink>
-            <p v-else class="limits">MP4 / MOV <span>·</span> {{ tr('最长 60 秒','Up to 60 s') }} <span>·</span> 200 MiB</p>
+            <p class="limits">MP4 / MOV <span>·</span> {{ tr('最长 60 秒','Up to 60 s') }} <span>·</span> 200 MiB</p>
           </template>
           <template v-else>
             <h1>{{ busy ? (percent === 100 ? tr('等待服务器确认','Awaiting confirmation') : tr('正在上传视频','Uploading video')) : tr('预览视频','Review video') }}</h1>

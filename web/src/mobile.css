@@ -25,7 +25,7 @@
 }
 .mobile-bar .brand b { font-size: 24px; font-weight: 800; letter-spacing: -.05em; line-height: 1; }
 .mobile-bar .brand span { font-size: 9px; letter-spacing: .19em; color: #cdd2cf; }
-.tip-button, .icon-button, .action, .resume, .demo-link, .step-icon, .status-icon {
+.tip-button, .icon-button, .action, .demo-link, .step-icon, .status-icon {
   display: inline-flex;
   justify-content: center;
   align-items: center;
@@ -144,7 +144,7 @@
 .mobile-page .primary:disabled { opacity: .45; }
 .mobile-page .secondary { background: #ffffff0c; border: 1px solid #ffffff26; color: #fff; }
 .mobile-page .action:active { transform: scale(.99); }
-.mobile-page .limits, .mobile-page .resume {
+.mobile-page .limits {
   margin: 18px 0 0;
   width: 100%;
   text-align: center;
@@ -153,8 +153,7 @@
   color: #9ba49f;
 }
 .limits span { padding: 0 4px; }
-.mobile-page .resume { margin-top: 7px; min-height: 44px; color: var(--lime); font-size: 14px; }
-.resume svg, .elapsed svg { width: 17px; }
+.elapsed svg { width: 17px; }
 .file-line { margin: 20px 0; font-size: 15px; font-weight: 650; }
 .file-line svg { color: var(--lime); }
 .file-line span { min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -175,6 +174,7 @@
 .status-icon svg { width: 28px; height: 28px; }
 .status-icon.failed { background: #ffc68018; color: #ffd4ab; }
 .steps { margin: 28px 0; background: #1c201e; padding: 8px 20px; border: 1px solid #ffffff1a; border-radius: 22px; }
+.steps:last-child { margin-bottom: 0; }
 .steps li { list-style: none; padding: 14px 0; }
 .steps li + li { border-top: 1px solid #ffffff10; }
 .step-line { gap: 12px; font-size: 15px; font-weight: 650; justify-content: flex-start; color: #929993; }

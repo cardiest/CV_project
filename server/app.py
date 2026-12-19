@@ -111,6 +111,8 @@ async def guard(request: Request, call_next):
     code = 500
     try:
         response = await call_next(request)
+        if getattr(request.state, "upload_expired", False):
+            response = JSONResponse({"detail": "Upload inactive"}, 408, headers={"Connection": "close"})
         code = response.status_code
     finally:
         # Record timings up to the response headers. Never log request bodies,

@@ -1,4 +1,5 @@
 """Exercise the HTTP contract and upload validation without queueing GPU work."""
+import asyncio
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6,9 +7,31 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 from . import app as api
+from .linkcheck import BLOCK
 from .preview import install_site
+from .upload_log import UploadLog
+
+
+class UploadTimeoutTest(unittest.IsolatedAsyncioTestCase):
+    async def test_idle_request_is_closed_before_submission(self):
+        site = FastAPI()
+        site.middleware("http")(api.guard)
+        site.add_middleware(UploadLog, idle_seconds=0.05)
+        site.post(api.PREFIX)(api.create)
+
+        async def incomplete_body():
+            yield b'--clip\r\nContent-Disposition: form-data; name="video"; filename="test.mp4"\r\n\r\n'
+            await asyncio.sleep(1)
+
+        headers = {"Content-Type": "multipart/form-data; boundary=clip", "Content-Length": "1000000",
+                   "Idempotency-Key": "stalled"}
+        async with AsyncClient(transport=ASGITransport(app=site), base_url="http://test") as client:
+            result = await client.post(api.PREFIX, headers=headers, content=incomplete_body())
+            self.assertEqual(result.status_code, 408)
+            self.assertEqual(result.headers["connection"], "close")
 
 
 class JobTest(unittest.TestCase):
@@ -28,6 +51,14 @@ class JobTest(unittest.TestCase):
                 self.assertEqual(client.get("/mark.svg").text, "logo")
                 self.assertEqual(client.get("/worker.log").status_code, 404)
                 self.assertEqual(client.get("/api/unknown").status_code, 404)
+                check = "/api/v1/link-test"
+                self.assertEqual(client.get(check).status_code, 204)
+                sample = client.get(check + "?download=true").content
+                self.assertEqual(len(sample), BLOCK)
+                self.assertEqual(client.post(check, content=sample).json()["bytes"], BLOCK)
+                report = client.post(check, files={"video": ("probe.mp4", sample)})
+                self.assertGreater(report.json()["bytes"], BLOCK)
+                self.assertEqual(client.post(check, content=bytes(BLOCK + 1025)).status_code, 413)
 
     def test_upload_replay_and_ownership(self):
         with TemporaryDirectory() as folder, patch.object(api, "DATA", Path(folder)), TestClient(api.app) as client:

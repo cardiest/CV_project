@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent } from 'vue'
 import { useRoute } from 'vue-router'
-import { Box, Check, CircleAlert, Clock3, Layers, Images, LoaderCircle, Scan, RefreshCw, ChevronRight, Plus } from '@lucide/vue'
+import { Box, Check, CircleAlert, Clock3, Layers, Images, LoaderCircle, Scan, RefreshCw, ChevronRight } from '@lucide/vue'
 import { stages } from '../api/jobs'
 import { tr, duration } from '../ui'
 import BrandBar from '../BrandBar.vue'
@@ -97,7 +97,6 @@ const framePercent = computed(() => {
             <Box />{{ state === 'packing' ? tr('查看轻量版','Open Lite') : tr('查看 3D 场景','Open 3D scene') }}<ChevronRight />
           </RouterLink>
         </template>
-        <RouterLink class="action secondary" to="/" @click="problem && job.forget()"><Plus />{{ tr('新建任务','New capture') }}</RouterLink>
       </section>
     </div>
   </main>
