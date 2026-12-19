@@ -9,7 +9,8 @@ from plyfile import PlyData
 
 
 def prepare(folder: Path):
-    ply = PlyData.read(folder / "scene.ply", mmap=False)
+    # Copy-on-write avoids per-property Python decoding and leaves the raw export intact.
+    ply = PlyData.read(folder / "scene.ply", mmap="c")
     vertices = ply["vertex"].data
     # Undo the exporter's permutation to match the gsplat decoder's wxyz.
     for start in range(0, len(vertices), 200000):
