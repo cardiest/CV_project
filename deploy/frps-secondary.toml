@@ -1,0 +1,11 @@
+# Private relay. The existing gateway owns public TCP 443.
+bindAddr = "172.20.0.1"
+proxyBindAddr = "172.20.0.1"
+bindPort = 7000
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "/etc/frp/mobile.token"
+transport.tls.force = true
+transport.tls.certFile = "/etc/frp/relay.crt"
+transport.tls.keyFile = "/etc/frp/relay.key"
+allowPorts = [{ single = 18443 }]

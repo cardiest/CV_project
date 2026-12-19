@@ -1,0 +1,18 @@
+# TLS SNI routes the control connection through the shared gateway.
+serverAddr = "{{ .Envs.FRP_SECONDARY_SERVER }}"
+serverPort = 443
+loginFailExit = false
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "data/frp-secondary.token"
+transport.tls.enable = true
+transport.tls.serverName = "frpc.3d.wyrnm.top"
+transport.tls.trustedCaFile = "data/frp-secondary.crt"
+transport.tls.disableCustomTLSFirstByte = true
+
+[[proxies]]
+name = "mobile-3dgs"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8443
+remotePort = 18443

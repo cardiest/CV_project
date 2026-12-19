@@ -53,7 +53,7 @@ try {
         }
         Start-Sleep -Seconds 1
     }
-    throw "Service started but HTTPS is unconfirmed. Check $log\caddy.log and $log\frpc.log."
+    throw "Service started but HTTPS is unconfirmed. Check $log\caddy.log and $log\frpc*.log."
 } finally {
     $env:PUBLIC_BUILD = $previous
     Pop-Location

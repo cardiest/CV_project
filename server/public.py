@@ -17,6 +17,22 @@ LOGS = DATA / "relay"
 STOP = LOGS / "stop"
 
 
+def relay_configs():
+    configs = []
+    for suffix, variable in (("", "FRP_SERVER"), ("-secondary", "FRP_SECONDARY_SERVER")):
+        path = DATA / f"frp{suffix}.server"
+        if not path.is_file():
+            continue
+        host = path.read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+            raise ValueError(f"Invalid relay host in {path}")
+        os.environ[variable] = host
+        configs.append(DEPLOY / f"frpc{suffix}.toml")
+    if not configs:
+        raise ValueError("Configure data/frp.server or data/frp-secondary.server")
+    return configs
+
+
 def launch(stack, command, log):
     stream = stack.enter_context(log.open("wb"))
     child = subprocess.Popen(command, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT,
@@ -31,6 +47,23 @@ def launch(stack, command, log):
     return child
 
 
+async def start_tunnels(stack, client, configs):
+    tunnels = {}
+    for config in configs:
+        log = LOGS / f"{config.stem}.log"
+        tunnels[log] = launch(stack, [client, "-c", config], log)
+
+    # One reachable relay is enough to start the shared local HTTPS service.
+    for _ in range(120):
+        active = [log for log, child in tunnels.items() if child.poll() is None]
+        if not active:
+            raise RuntimeError("frpc exited during startup. Check data/relay/frpc*.log")
+        if any(b"start proxy success" in log.read_bytes() for log in active):
+            return list(tunnels.values())
+        await asyncio.sleep(0.25)
+    raise RuntimeError("Timed out waiting for a public listener. Check data/relay/frpc*.log")
+
+
 async def serve():
     from .preview import app, install_site
 
@@ -42,9 +75,10 @@ async def serve():
     programs = Path(os.environ["LOCALAPPDATA"]) / "Programs"
     client = programs / "frp/frpc.exe"
     caddy = programs / "Caddy/caddy.exe"
-    config = DEPLOY / "frpc.toml"
+    configs = relay_configs()
     caddyfile = DEPLOY / "Caddyfile"
-    subprocess.run([client, "verify", "-c", config], cwd=ROOT, check=True)
+    for config in configs:
+        subprocess.run([client, "verify", "-c", config], cwd=ROOT, check=True)
     subprocess.run([caddy, "validate", "--config", caddyfile], cwd=ROOT, check=True)
 
     with ExitStack() as stack:
@@ -55,16 +89,7 @@ async def serve():
         with socket.socket() as check:
             check.bind(("127.0.0.1", 8443))
         STOP.unlink(missing_ok=True)
-        frp_log = LOGS / "frpc.log"
-        tunnel = launch(stack, [client, "-c", config], frp_log)
-        for _ in range(120):
-            if tunnel.poll() is not None:
-                raise RuntimeError("frpc exited during startup. Check data/relay/frpc.log")
-            if b"start proxy success" in frp_log.read_bytes():
-                break
-            await asyncio.sleep(0.25)
-        else:
-            raise RuntimeError("Timed out waiting for the public listener")
+        tunnels = await start_tunnels(stack, client, configs)
 
         # TLS-ALPN-01 validation needs the relay to be listening on 443 first.
         proxy = launch(stack, [caddy, "run", "--config", caddyfile], LOGS / "caddy.log")
@@ -75,7 +100,7 @@ async def serve():
         task = asyncio.create_task(server.serve(sockets=[listener]))
         try:
             while not task.done() and not STOP.exists():
-                if proxy.poll() is not None or tunnel.poll() is not None:
+                if proxy.poll() is not None or all(t.poll() is not None for t in tunnels):
                     raise RuntimeError("Relay stopped. Check data/relay logs")
                 await asyncio.sleep(1)
         finally:
@@ -93,10 +118,9 @@ def main():
         STOP.touch()
         return
     domain = (DATA / "public.domain").read_text(encoding="ascii").strip().lower()
-    relay = (DATA / "frp.server").read_text(encoding="ascii").strip()
-    if not re.fullmatch(r"[a-z0-9.-]+", domain) or not re.fullmatch(r"[A-Za-z0-9.-]+", relay):
-        parser.error("Invalid public domain or relay host")
-    os.environ.update(SPLAT_DOMAIN=domain, FRP_SERVER=relay, JOBS_DIR=str(DATA / "public-jobs"))
+    if not re.fullmatch(r"[a-z0-9.-]+", domain):
+        parser.error("Invalid public domain")
+    os.environ.update(SPLAT_DOMAIN=domain, JOBS_DIR=str(DATA / "public-jobs"))
     asyncio.run(serve())
 
 
