@@ -17,14 +17,7 @@ HTTPS 在 GPU 电脑终止。中转服务器只转发 TCP。网页、API、上�
 
 ## 启动和停止公网服务
 
-中转机的 frps 和 Windows 本机服务都手动启动。中转机重启后，先登录正在使用的中转机，执行以下命令。只重启了 Windows 电脑时，如果 frps 仍在运行，直接启动本机服务即可。
-
-```sh
-systemctl start frps
-systemctl is-active frps
-```
-
-用 `systemctl is-enabled frps` 检查开机自启状态，预期为 `disabled`。已启用自启的旧部署可执行一次 `systemctl disable frps`，当前进程会继续运行。手动启动后，`Restart=on-failure` 仅在服务异常退出时生效。
+**当前公网中转机的 frps 随服务器开机启动，Windows 本机服务按需手动启动。** 在当前中转机上执行 `systemctl is-enabled frps` 和 `systemctl is-active frps`，预期分别为 `enabled` 和 `active`。已退役的旧中转机保持停用。
 
 在项目根目录运行下面的命令。`data/public.domain` 只填域名。启动程序按 `data/frp.server` 和 `data/frp-secondary.server` 是否存在选择线路，至少配置一条。地址、令牌和证书均放在 Git 忽略的 `data/` 下。首次运行自动构建，随后直接复用 `data/public-web`。前端代码变更后应先停止服务，等待退出，再带 `-Build` 启动。
 
@@ -34,7 +27,7 @@ systemctl is-active frps
 
 [启动脚本](../deploy/Start-Public.ps1) 在后台运行 [server.public](../server/public.py)，等待域名 HTTPS 检查通过。已启动的实例无需另行启动 frpc 或 Caddy。
 
-停止时先在本机执行 `./deploy/Start-Public.ps1 -Stop`，等待队列排空并释放隧道。若也要关闭中转服务，再在中转机执行 `systemctl stop frps`。
+停止时在本机执行 `./deploy/Start-Public.ps1 -Stop`，等待队列排空并释放隧道。中转机的 frps 保持运行。
 
 | 排查内容 | 路径 |
 | --- | --- |
@@ -82,7 +75,7 @@ install -d -m 0750 -g mobile-frp /etc/frp
 install -m 0640 -g mobile-frp frps.toml mobile.token /etc/frp/
 install -m 0644 frps.service /etc/systemd/system/frps.service
 systemctl daemon-reload
-systemctl start frps
+systemctl enable --now frps
 ```
 
 服务使用独立账户运行，每次启动前自动检查配置。用 `systemctl status frps` 检查运行状态，`journalctl -u frps -n 30` 查看最近日志。仅 frps 启动时应看到 TCP 7000 监听。frpc 成功注册 `mobile-3dgs` 后才会出现 TCP 443 监听，断开后自动释放。
