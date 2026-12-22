@@ -4,7 +4,7 @@
 
 **Main experiment.** Let the video determine both the number and the timing of the selected frames within the device's measured capacity. Keep 31 views as a control for the classroom clip. Evaluate the final scene on a phone, including the time spent preparing the mobile models.
 
-**Pilot decision.** The new selector improved tracking. Real test views are still needed to judge reconstruction quality. Pruning before merging shortened one merge run and reduced average image fidelity at the final Lite budget. Keep the existing merge as the comparison baseline.
+**Pilot decision.** Start the next classroom tests around 48 adaptive views. The [frame-count sweep](../results/frame-sweep.md) compares renders with 45 held-out video frames. The selector improved average fidelity at 48 views but lost to uniform selection at 31. Independent cameras and more scenes are still needed. Pruning before merging shortened one merge run and reduced average image fidelity at the final Lite budget. Keep the existing merge as the comparison baseline.
 
 ## 1. What each experiment measures
 
@@ -101,7 +101,9 @@ The same 94 candidates were exported at full resolution with FFmpeg JPEG quality
 
 The first process limited the PyTorch allocator to 9.35 GiB. It ran 31 and 33 views and hit that limit at 36 and 34. A fresh process with the service's native allocator and no added cap completed 36 and 40. Each process loaded the model once. The single-run timings exclude loading, selection, export, SOG generation and phone rendering. They cannot establish a speed ranking. Allocated and reserved memory overlap.
 
-**40 views worked on this clip.** Scene complexity and other GPU users can change the feasible count. The probe did not determine a universal ceiling, test 48-view inference or establish a quality gain. The larger Gaussian counts can also increase packing time.
+**Follow-up measurements.** The [extended sweep](../results/frame-sweep.md) compares the original 31-view input with higher counts, including matched uniform controls at 48, 64 and 80. The 39-view pass stayed at the process's baseline shared memory usage. Adaptive 48 improved mean SSIM over uniform 48 by 0.0082. Going from 80 to 88 views raised forward time from 35.2 to 189.6 seconds. Test 39 as a low-memory option and 44–56 for quality on this device. Check other scenes and packing costs before choosing a production limit.
+
+The largest successful offline run used 144 views and took 1,660.4 s. It exceeded both the worker's 120-image extraction cap and its 1,200 s subprocess timeout. The exact hardware ceiling remains unknown.
 
 ## 3. G · Gaussian pruning and merging
 
