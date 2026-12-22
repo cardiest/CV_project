@@ -247,11 +247,13 @@ CV_project/
 
 ### Evaluation protocol
 
+The [experiment design and classroom results](EXPERIMENT_DESIGN.md) cover adaptive view counts, fixed-count controls and Gaussian simplification. The service defaults to 31 input views. Offline inference also succeeded with 36 and 40 views on the classroom clip.
+
 | Question | Method | Measurements |
 | --- | --- | --- |
 | How long does the user wait? | Repeat cold and warm runs at least three times each with the same clip and network conditions. Time upload confirmation to first interaction on the phone and individual stages on the server | Median total time plus upload, queue, model loading, inference, export, packing, download and first-frame timings |
 | Where is quality lost? | Fix the cameras, viewport and renderer. Compare the DC-only PLY with unpruned encoded data, then compare pruning methods at 250k and 1M splats | Payload bytes, retained fraction, PSNR, SSIM and crops of desk edges and windows. This measures compression fidelity. Assess reconstruction accuracy separately with held-out real views |
 | How smooth is interaction? | Prioritize the Redmi K70 Pro. Record device, browser, render dimensions and thermal conditions. Move along the same 30-second path per profile. Exclude idle and background time | Interactive FPS, P95 frame time, first-frame latency, crash and context-loss counts. Mark memory unavailable if measurement is unreliable |
-| What is the cost of fewer frames? | Sample 8, 16, 24 and 31 evenly spaced views over the same clip. Hold the packing budget fixed. [mem_test.py](../scripts/mem_test.py) uses the first N frames, so its records are a resource reference only | Inference time, peak GPU memory, Gaussian count and scene coverage |
+| How many views does a clip need? | Compare adaptive selection with uniform sampling at 31 views and at the count selected for the clip. Hold the packing budget fixed. [mem_test.py](../scripts/mem_test.py) uses the first N frames, so its records are a resource reference only | Held-out view quality, scene coverage, inference time, peak GPU memory, Gaussian count and time to first interaction |
 
 Start with the light profile. Use device measurements to tune Gaussian budgets and render dimensions. Retain the raw measurements and parameters for each run.
