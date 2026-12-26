@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
+import cv2
 import numpy as np
 from plyfile import PlyData
 
@@ -102,6 +103,18 @@ def same_payload(a, b):
         )
 
 
+def regional_errors(output, reference):
+    """RGB error on the strongest 10% of reference gradients and in high-error tiles."""
+    gray = cv2.cvtColor(reference.astype(np.float32), cv2.COLOR_RGB2GRAY)
+    gradient = cv2.magnitude(cv2.Sobel(gray, cv2.CV_32F, 1, 0), cv2.Sobel(gray, cv2.CV_32F, 0, 1))
+    error = np.abs(output - reference).mean(axis=2) * 255
+    edges = gradient >= np.percentile(gradient, 90)
+    h, w = error.shape
+    # The frozen renderer produces 448 x 448 images.
+    tiles = error.reshape(h // 16, 16, w // 16, 16).mean(axis=(1, 3))
+    return error[edges].mean(), np.percentile(tiles, 95)
+
+
 def evaluate(source, folders, video, scratch):
     """Use the same photographs, camera poses and renderer as the selection pilot."""
     os.environ.setdefault("ANYSPLAT_DIR", str(q.ROOT / "tools/AnySplat"))
@@ -140,7 +153,9 @@ def evaluate(source, folders, video, scratch):
                     raise ValueError("Incorrect decoded count")
                 preview = folder / name
                 preview.mkdir(exist_ok=True)
-                scores = np.asarray(q.render(splats, cameras, refs, preview))
+                scores = np.asarray(
+                    q.render(splats, cameras, refs, preview, extra_metrics=regional_errors)
+                )
                 del splats
                 if not np.isfinite(scores).all():
                     raise ValueError("Invalid render scores")
@@ -148,6 +163,8 @@ def evaluate(source, folders, video, scratch):
                     payload_equal=same_payload(old, sog),
                     psnr=scores[:, 0].round(6).tolist(),
                     ssim=scores[:, 1].round(7).tolist(),
+                    edge_mae=scores[:, 2].round(6).tolist(),
+                    tile_p95_mae=scores[:, 3].round(6).tolist(),
                 )
                 print(folder, name, result[name]["payload_equal"], scores.mean(axis=0), flush=True)
         (folder / "scores.json").write_text(json.dumps(result, allow_nan=False), encoding="utf8")

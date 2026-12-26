@@ -109,14 +109,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="Frozen adaptive quality pilot folder")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--budget", type=int, choices=(1 << 21, 1 << 22), required=True)
-    parser.add_argument("--projected", action="store_true")
+    parser.add_argument("--budget", type=int, help="Fixed count, optional for --adaptive")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--projected", action="store_true")
+    modes.add_argument("--adaptive", action="store_true", help="Protect local opacity and edges")
+    modes.add_argument("--adaptive-radius", action="store_true", help="Use radius instead of area")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--evaluate", type=Path, metavar="VIDEO")
     args = parser.parse_args()
     source = args.source.resolve()
-    mode = "projected" if args.projected else "alpha"
-    folder = args.out.resolve() / f"{mode}-{args.budget}-{args.seed}" / source.parent.name
+    if args.adaptive or args.adaptive_radius:
+        mode = "adaptive" if args.adaptive else "adaptive-radius"
+        if args.budget is not None:
+            mode += f"-{args.budget}"
+    else:
+        if args.budget is None:
+            parser.error("--budget is required without --adaptive")
+        mode = f"projected-{args.budget}" if args.projected else f"alpha-{args.budget}"
+    folder = args.out.resolve() / f"{mode}-{args.seed}" / source.parent.name
     if args.evaluate:
         with TemporaryDirectory() as temp:
             pilot.evaluate(source, [folder], args.evaluate.resolve(), Path(temp))
@@ -127,7 +137,19 @@ def main():
     with TemporaryDirectory(dir=folder.parent) as temp:
         ply = Path(temp) / "resampled.ply"
         start = time.perf_counter()
-        sampling = resample(source, ply, args.budget, args.projected, args.seed)
+        if args.adaptive or args.adaptive_radius:
+            import adaptive_pruning
+
+            sampling = adaptive_pruning.resample(
+                source,
+                ply,
+                args.budget,
+                args.seed,
+                max(pilot.q.BUDGETS.values()),
+                area=args.adaptive,
+            )
+        else:
+            sampling = resample(source, ply, args.budget, args.projected, args.seed)
         elapsed = time.perf_counter() - start
         stats = pilot.pack(ply, folder, "shared")
         stats["stage"] = {"resample": elapsed, **stats["stage"]}

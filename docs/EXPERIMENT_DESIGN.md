@@ -242,6 +242,10 @@ The [two-profile study](../results/packing-pilot.md) reused the first two comple
 
 The [integration and resampling study](../results/shared-packing.md) verified the deployed code path through the local API. Sharing is a scheduling optimization. The separate [offline sampler](../scripts/resampling_pilot.py) tests fixed-size selection with opacity compensation and optional multi-view footprint weighting. At 4,194,304 retained rows the projected variant reduced total time by 19.6% and 25.4% relative to the frozen Shared runs, but indoor Quality SSIM fell by 0.0089. It remains experimental.
 
+### Adaptive pre-merge budget and local protection
+
+The [offline extension](../scripts/adaptive_pruning.py) assigns centers to the highest-resolution sampled input view, protects one representative per nonempty 4×4 tile and favors strong image gradients. Estimated demand uses opacity and projected radius. Sampling uses approximate projected area at that budget, followed by bounded tile-wise opacity correction. Rounding up near a complete merge generation lets both profiles reuse more work. Lite and Quality stay at 250,000 and 1,000,000 rows. See the [paired study](../results/adaptive-pruning.md) and [per-view results](../results/adaptive-pruning.json) for timing, edge errors and limitations.
+
 ### G4 pilot algorithm
 
 Use the matching `classroom_poses.pt`. Camera indices below are **zero-based rows of the 31-pose file**, separate from the 94 candidate indices above.

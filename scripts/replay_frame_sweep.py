@@ -59,7 +59,7 @@ def save_image(rgb, folder, index):
     Image.fromarray(pixels).save(folder / f"{index:02d}.jpg", quality=94, subsampling=0)
 
 
-def render(gaussians, cameras, references, folder):
+def render(gaussians, cameras, references, folder, *, extra_metrics=None):
     import gsplat
     import torch
 
@@ -108,7 +108,10 @@ def render(gaussians, cameras, references, folder):
             sigma=1.5,
             use_sample_covariance=False,
         )
-        scores.append([float(-10 * np.log10(mse)), float(ssim)])
+        row = [float(-10 * np.log10(mse)), float(ssim)]
+        if extra_metrics is not None:
+            row.extend(extra_metrics(output, reference))
+        scores.append(row)
         save_image(output, folder, i)
     return scores
 
