@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FPS = 6
 SIZE = 320
 MAX_VIEWS = 80
+MAX_DENSITY_GAP = FPS // 2  # One input in every three consecutive 6 fps slots.
 
 
 def candidates(video):
@@ -106,28 +107,94 @@ def activity(adjacent):
     return progress / progress[-1], min(size, MAX_VIEWS, max(2, count)), fallback
 
 
-def path(q, features, count, progress=None):
-    """K4 without a progress curve, K9 with a squared spacing penalty."""
+def motion_weights(adjacent):
+    o, _, d, _, n = np.asarray(adjacent).T
+    motion = np.where((o < 0.35) | (n < 30), 40 * 2 / FPS, np.minimum(d, 64))
+    # Split motion at a boundary equally between its two candidates.
+    return (np.r_[0, motion] + np.r_[motion, 0]) / 2
+
+
+def allocate_motion(weights, space, remaining):
+    """Distribute a fractional budget, redistributing excess from full bins."""
+    if remaining < -1e-9 or remaining > space.sum() + 1e-9:
+        raise ValueError("Motion budget exceeds capacity")
+    space = space.copy()
+    allocation = np.zeros(len(weights))
+    while remaining > 1e-9:
+        w = np.where(space > 0, weights, 0)
+        if w.sum() == 0:
+            w = space
+        share = remaining * w / w.sum()
+        full = (space > 0) & (share >= space)
+        if not full.any():
+            return allocation + share
+        allocation[full] = space[full]
+        remaining -= space[full].sum()
+        space[full] = 0
+    return allocation
+
+
+def density_quotas(adjacent, count):
+    """Reserve 2 fps, then round the proportional extras by largest remainder."""
+    size = len(adjacent) + 1
+    starts = np.arange(0, size, FPS)
+    capacity = np.diff(np.r_[starts, size])
+    quota = (capacity + MAX_DENSITY_GAP - 1) // MAX_DENSITY_GAP
+    if not max(2, quota.sum()) <= count <= min(size, MAX_VIEWS):
+        raise ValueError("View count incompatible with the 2 fps minimum or input cap")
+    weights = np.add.reduceat(motion_weights(adjacent), starts)
+    extras = allocate_motion(weights, capacity - quota, count - quota.sum())
+    quota += np.floor(extras).astype(int)
+    order = np.argsort(-(extras % 1), kind="stable")
+    quota[order[: count - quota.sum()]] += 1
+    return quota
+
+
+def density_bounds(adjacent, count, continuous=False):
+    """Return inclusive candidate bounds for each input rank in the ordered path."""
+    size = len(adjacent) + 1
+    if not continuous:
+        quotas = density_quotas(adjacent, count)
+        starts = np.repeat(np.arange(len(quotas)) * FPS, quotas)
+        return starts, np.minimum(starts + FPS, size) - 1
+    minimum = 1 / MAX_DENSITY_GAP
+    extras = allocate_motion(
+        motion_weights(adjacent), np.full(size, 1 - minimum), count - size * minimum
+    )
+    cumulative = np.cumsum(minimum + extras)
+    # After every candidate the selected count must be the floor or ceil of demand.
+    ranks = np.arange(count)
+    return (
+        np.searchsorted(cumulative, ranks + 1e-9),
+        np.searchsorted(cumulative, ranks + 1 - 1e-9),
+    )
+
+
+def path(q, features, count, progress=None, bounds=None):
+    """K4 reward with optional hybrid spacing and hard coverage constraints."""
     size = len(q)
     if not 2 <= count <= min(size, MAX_VIEWS):
         raise ValueError("Invalid view count")
     scores = np.full((count, size), -np.inf)
     prev = np.zeros_like(scores, dtype=int)
-    scores[0, :3] = 0.35 * q[:3]
+    gap_limit = FPS if bounds is None else MAX_DENSITY_GAP
+    first_end = 3 if bounds is None else min(3, bounds[1][0] + 1)
+    scores[0, :first_end] = 0.35 * q[:first_end]
     rewards = {ij: edge(*z) for ij, z in features.items()}
     if progress is not None:
         for i, j in rewards:
             gap = (progress[j] - progress[i]) * (count - 1)
             rewards[i, j] -= 0.35 * (gap - 1) ** 2
     for k in range(1, count):
-        for j in range(k, size):
+        start, end = (0, size) if bounds is None else (bounds[0][k], bounds[1][k] + 1)
+        for j in range(max(k, start), end):
             value, prev[k, j] = max(
-                (scores[k - 1, i] + rewards[i, j], i) for i in range(max(0, j - FPS), j)
+                (scores[k - 1, i] + rewards[i, j], i) for i in range(max(0, j - gap_limit), j)
             )
             scores[k, j] = value + 0.35 * q[j]
     if not np.isfinite(scores[-1, -3:]).any():
         raise ValueError("No path spans the candidate pool with this gap limit")
-    ids = [int(scores[-1, -3:].argmax()) + size - 3]
+    ids = [int(scores[-1, -3:].argmax()) + max(0, size - 3)]
     for k in range(count - 1, 0, -1):
         ids.append(int(prev[k, ids[-1]]))
     return ids[::-1]
@@ -158,6 +225,58 @@ def tracking_count(q, features):
     raise ValueError("No recorded K5a control meets both tracking thresholds")
 
 
+def score_candidates(images, gap_limit=FPS):
+    images = np.asarray(images)
+    size = len(images)
+    q = quality(images)
+    corners = [cv2.goodFeaturesToTrack(x, 350, 0.01, 7) for x in images]
+    features = {
+        (i, j): pair(images[i], images[j], corners[i])
+        for i in range(size)
+        for j in range(i + 1, min(size, i + gap_limit + 1))
+    }
+    adjacent = [features[i, i + 1] for i in range(size - 1)]
+    progress, budget, fallback = activity(adjacent)
+    timeline = np.linspace(0, 1, size)
+    mixed = (timeline + progress) / 2
+    return q, features, adjacent, progress, mixed, budget, fallback
+
+
+def adaptive_frames(images, *, policy="per_second", count=None):
+    """Select sorted indices from 6 fps candidates, reporting any uniform fallback."""
+    if policy not in ("hybrid", "per_second", "continuous", "floor"):
+        raise ValueError("Unknown placement policy")
+    density = policy != "hybrid"
+    size = len(images)
+    if size < 2:
+        raise ValueError("At least two candidates are required")
+    if count is not None and not 2 <= count <= min(size, MAX_VIEWS):
+        raise ValueError("Invalid view count")
+    minimum = math.ceil(size / MAX_DENSITY_GAP)
+    if density and minimum > (MAX_VIEWS if count is None else count):
+        k = MAX_VIEWS if count is None else count
+        return np.linspace(0, size - 1, k).round().astype(int).tolist(), "density_infeasible"
+    q, features, adjacent, _, mixed, budget, fallback = score_candidates(
+        images, MAX_DENSITY_GAP if density else FPS
+    )
+    if count is None:
+        count = max(minimum, budget) if density else budget
+    if fallback:
+        if density:
+            ids = ((np.arange(count) + 0.5) * size / count).astype(int)
+        else:
+            ids = np.linspace(0, size - 1, count).round().astype(int)
+        return ids.tolist(), "weak_tracking"
+    bounds = None
+    if policy == "floor":
+        # Isolate the gap limit from changes to the allocation of extra inputs.
+        ranks = np.arange(count)
+        bounds = ranks, size - count + ranks
+    elif density:
+        bounds = density_bounds(adjacent, count, continuous=policy == "continuous")
+    return path(q, features, count, mixed, bounds), None
+
+
 def select(video, split):
     cv2.setNumThreads(4)
     cv2.setRNGSeed(42)
@@ -169,16 +288,7 @@ def select(video, split):
         raise ValueError("Candidate pool differs from the recorded split")
     if set(source).intersection(i for i, _ in split["test_source_and_seconds"]):
         raise ValueError("Candidate pool overlaps evaluation frames")
-    q = quality(images)
-    corners = [cv2.goodFeaturesToTrack(x, 350, 0.01, 7) for x in images]
-    features = {
-        (i, j): pair(images[i], images[j], corners[i])
-        for i in range(size)
-        for j in range(i + 1, min(size, i + FPS + 1))
-    }
-    progress, budget, fallback = activity([features[i, i + 1] for i in range(size - 1)])
-    timeline = np.linspace(0, 1, size)
-    mixed = (timeline + progress) / 2
+    q, features, _, progress, mixed, budget, fallback = score_candidates(images)
     variants = {}
 
     def add(tag, ids):

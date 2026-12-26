@@ -174,9 +174,14 @@ def main():
     if set(args.variants) - data["variants"].keys():
         parser.error("Available variants for this video: " + ", ".join(data["variants"]))
     tags = list(dict.fromkeys(args.variants))
-    if any((args.out / tag).exists() for tag in tags):
+    replay(args.video, data, tags, args.out, parser)
+
+
+def replay(video, data, tags, out, parser):
+    """Run the requested selections with one decode and one model load."""
+    if any((out / tag).exists() for tag in tags):
         parser.error("Use a different --out to preserve existing reconstructions.")
-    ref_dir = args.out / "reference"
+    ref_dir = out / "reference"
     source_id = ref_dir / "video.sha256"
     if ref_dir.exists() and (
         not source_id.is_file() or source_id.read_text().strip() != data["video_sha256"]
@@ -195,7 +200,7 @@ def main():
         def frame(i):
             return process_image(str(folder / f"{i + 1:05d}.jpg"))
 
-        decode(args.video, folder)
+        decode(video, folder)
         if len(list(folder.glob("*.jpg"))) != len(data["source_seconds"]):
             raise ValueError("Decoded frame count differs from the recorded source timeline.")
         tests = data["test_source_and_seconds"]
@@ -217,7 +222,7 @@ def main():
                     data["source_seconds"],
                     tests,
                     references,
-                    args.out,
+                    out,
                 )
 
 

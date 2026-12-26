@@ -37,6 +37,7 @@ The [worker](../server/pipeline.py) extracts at 2 fps, up to 120 images. [Infere
 | K7 | Best quality in each time bin | Measured at 48 |
 | K8 | Allocate positions by cumulative activity | Measured at 48 |
 | K9 | Add a time and motion spacing penalty to K4 | Both clips at 39, 48, both automatic counts and additional resource controls |
+| K10 | Minimum sampling density and motion-weighted extra slots | [Paired tests on both videos](../results/density-pilot.md), including a gap-only control |
 
 Use the same candidate pool, endpoint constraints and dynamic program for K1–K4 ablations. Disable unused terms without rescaling the others. K5 controls the count independently of placement. K0 keeps the original 2 fps reference.
 
@@ -158,6 +159,25 @@ The [indoor comparison](../results/indoor-pilot.md) reused the classroom setting
 **Separate placement from count.** At 48 inputs, H48 chose 16 views before 6 s and U48 chose 24. Each part has 17 test images. H48 lost 0.925 dB to U48 in the first part and gained 0.511 dB later. H54 increased the allocation to 20 and 34 inputs respectively. It beat H48 on 25 of 34 images for PSNR. The two selections share 40 inputs, so the comparison changes both count and placement.
 
 **Quality and cost.** All 73 views gave the best mean scores, gaining 0.354 dB over H54. The gain was 0.653 dB in the first 6 s and 0.056 dB later. This produced 8.79 million Gaussians and reached a sampled Windows process peak of 6.27 GiB of shared GPU memory. U39 took 7.87 s and slightly exceeded H48 on both means. A next test could enforce a minimum sampling density per time interval at a fixed count, checking both early coverage and late quality. Two videos do not establish a general default.
+
+#### K10 · Minimum sampling density and motion allocation
+
+The [offline selector](../scripts/selection_pilot.py) requires an input in every sliding window of three 6 fps candidates, including both ends. This guarantees two inputs per full second on the candidate grid. Raise K5b to at least `ceil(N / 3)` when possible. If even the cap cannot support this density, sample uniformly at the available budget and report `density_infeasible`. Neither clip needed a fallback or a change in count.
+
+Keep K9 scoring and split each adjacent pair's clipped motion between its endpoints. **D** reserves two slots per full second and rounds motion-weighted extras by largest remainder. **C** assigns each candidate a base mass of 1/3 and distributes the balance by motion. Every prefix of the selection must stay within the floor and ceiling of cumulative demand. C was added after reviewing the classroom D results. **F** retains the original hybrid scores and imposes only the three-step gap limit, isolating the cost of computing fewer pairs.
+
+| Video and input count | Original H | Per-second D | Continuous C |
+| --- | ---: | ---: | ---: |
+| Classroom, automatic 47 | 20.923 / 0.7826 | 20.718 / 0.7753 | 20.699 / 0.7732 |
+| Indoor, automatic 54 | 20.630 / 0.7479 | 20.636 / 0.7444 | 20.566 / 0.7412 |
+| Classroom, fixed 48 | 20.927 / 0.7827 | 20.683 / 0.7739 | 20.862 / 0.7789 |
+| Indoor, fixed 48 | 20.149 / 0.7241 | 20.496 / 0.7380 | 20.449 / 0.7369 |
+
+Cells show mean PSNR in dB and SSIM over 45 classroom and 34 indoor test images respectively. The original selections already satisfied the floor and F reproduced their exact input IDs. D gained 0.347 dB indoors at 48 inputs, but only 0.006 dB at 54 with a slight SSIM loss. Both D and C showed misalignment near 10.819 s in the classroom. These results support testing the gap limit with original scoring on additional scenes before enforcing quotas.
+
+Over four automatic trials per method in the H/D study, median classroom selection time fell from 0.973 to 0.498 s while inference changed from 11.137 to 11.202 s. Indoors the respective changes were 1.233 to 0.655 s and 16.162 to 16.453 s. The [full comparison](../results/density-pilot.md) reports the paired trials, difficult views, limitations and replay commands.
+
+In the separate CPU comparison of F with H, classroom selection fell from 1.003 to 0.520 s and indoor selection from 1.250 to 0.663 s. Because all input IDs and their order matched exactly, F reused the H reconstructions.
 
 ### Classroom capacity probe with actual AnySplat inference
 
