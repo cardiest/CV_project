@@ -240,6 +240,8 @@ G3 scores local merge error and combines neighboring primitives by moment matchi
 
 The [two-profile study](../results/packing-pilot.md) reused the first two complete merge generations of G3 before splitting into separate Lite and Quality branches. Combined tool times fell from 122.99 to 68.47 s for the classroom and from 148.18 to 80.43 s indoors. All four PLYs and SOG contents matched the independent runs byte for byte. The gain occurs mainly after Lite is available. Faster uniform merging and a G2 prefilter both lost quality on some views. The [worker](../server/pipeline.py) now uses [shared packing](../scripts/gaussian_packing.py) by default. Independent packing remains the comparison and fallback. See the [measurements](../results/packing-pilot.json) and [replay script](../scripts/packing_pilot.py).
 
+The [integration and resampling study](../results/shared-packing.md) verified the deployed code path through the local API. Sharing is a scheduling optimization. The separate [offline sampler](../scripts/resampling_pilot.py) tests fixed-size selection with opacity compensation and optional multi-view footprint weighting. At 4,194,304 retained rows the projected variant reduced total time by 19.6% and 25.4% relative to the frozen Shared runs, but indoor Quality SSIM fell by 0.0089. It remains experimental.
+
 ### G4 pilot algorithm
 
 Use the matching `classroom_poses.pt`. Camera indices below are **zero-based rows of the 31-pose file**, separate from the 94 candidate indices above.
