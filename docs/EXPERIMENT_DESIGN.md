@@ -230,11 +230,15 @@ Test **250,000, 500,000 and 1,000,000** Gaussians independently from the same so
 | G0 | Full DC-only PLY as rendering reference | Measured |
 | G1 | Keep the B largest linear opacities | Lite measured |
 | G2 | Rank by `opacity × (sx × sy × sz)^0.3` using linear scales | Planned |
-| G3 | Current SplatTransform `--decimate-adaptive` merge | Lite measured |
+| G3 | Current SplatTransform `--decimate-adaptive` merge | Lite and Quality measured |
 | G4 | Protect regions with high rendering error, prune, then run G3 | Lite measured |
 | G5 | Incorporate multi-view importance into the merge cost | Proposed |
 
 G3 scores local merge error and combines neighboring primitives by moment matching. G1 and G2 delete entries outright. Compare against G3 when deciding whether to change the service.
+
+### Sharing adaptive merge generations
+
+The [two-profile study](../results/packing-pilot.md) reused the first two complete merge generations of G3 before splitting into separate Lite and Quality branches. Combined tool times fell from 122.99 to 68.47 s for the classroom and from 148.18 to 80.43 s indoors. All four PLYs and SOG contents matched the independent runs byte for byte. The gain occurs mainly after Lite is available. Faster uniform merging and a G2 prefilter both lost quality on some views. The worker still packs the two profiles independently. See the [measurements](../results/packing-pilot.json) and [replay script](../scripts/packing_pilot.py).
 
 ### G4 pilot algorithm
 
