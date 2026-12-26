@@ -231,7 +231,7 @@ CV_project/
 
 - **Startup.** Replace the example values in [paths.example.env](../configs/paths.example.env) and export the variables explicitly. Check model code, weights and free storage. Start the worker, API and HTTPS gateway. Pin frontend dependencies and bundle static assets at build time.
 - **Access and data.** Use a same-origin session cookie with `Secure`, `HttpOnly` and `SameSite` and validate the origin of writes. Generate directories on the server. Keep raw video, poses, logs and weights outside the static site. Configure queue and disk limits.
-- **Retention.** Delete new job inputs and temporary data when processing ends. The browser stores all published profiles in IndexedDB. After verifying their digests, it posts a receipt to `/api/v1/jobs/{id}/stored` to release server files. Unclaimed results expire after 24 hours. Legacy jobs retain their server copies.
+- **Retention.** Keep accepted videos in their original job directories even after failure or expiry. Remove temporary processing data when the worker finishes. The browser stores all published profiles in IndexedDB. After verifying their digests, it posts a receipt to `/api/v1/jobs/{id}/stored` to release the server's models. Unclaimed models expire after 24 hours. Legacy jobs retain their server copies.
 - **Observability.** Log stage timings, frame indices, source and published counts, bytes, peak GPU memory and failure reasons per job. Exclude video content and session credentials from logs. Keep large assets under the ignored `data/` tree.
 
 ## 7. Milestones and acceptance tests

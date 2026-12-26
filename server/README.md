@@ -73,14 +73,19 @@ development listener and diagnostics. Use `-Stop` to drain and shut down.
   from one reconstruction, first 250k then 1M. Only validated SOGs become
   accessible. The status links to the current manifest. A failed second pass
   preserves Lite. See [the contract](../docs/ARCHITECTURE.md).
-- Runtime files stay under `data/jobs/` (override with `JOBS_DIR`). New jobs
-  release videos and scratch data after processing. Ready jobs with
-  `archive: "release"` accept `POST /api/v1/jobs/{id}/stored` from the same
-  session with the manifest `revision` and a `sha256` map keyed by profile ID.
-  A matching receipt releases the files and hides the job from server history.
-  Cleanup runs on startup and every five minutes. It retries failed deletions
-  and removes unclaimed results and deduplication records 24 hours after
-  completion. Existing jobs keep their files and use `archive: "retain"`.
+- The server keeps each accepted video at `<JOBS_DIR>/<job_id>/input.mp4`
+  until manually removed, even if reconstruction fails or the job record
+  expires. The default root is `data/jobs/` locally and `data/public-jobs/`
+  for the public service. The API only serves published SOGs. Monitor
+  disk space and restrict access to the job directories.
+- Processing clears temporary workspaces. Failed jobs also discard partial
+  models. Ready jobs with `archive: "release"` accept
+  `POST /api/v1/jobs/{id}/stored` from the same session with the manifest
+  `revision` and a `sha256` map keyed by profile ID. A matching receipt
+  removes the published models and hides the job from server history.
+  Cleanup runs on startup and every five minutes. It retries failed
+  deletions and removes unclaimed models and deduplication records 24 hours
+  after completion. Legacy jobs keep their files and use `archive: "retain"`.
 - On startup queued jobs resume. Interrupted jobs with a published Lite
   keep that result. Other interrupted work reports a failure. Stop the
   process before maintaining its data directory.

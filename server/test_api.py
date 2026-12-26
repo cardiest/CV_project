@@ -89,14 +89,19 @@ class JobTest(unittest.TestCase):
             receipt = dict(revision=2, sha256=digests)
 
             def process(path, report):
-                self.assertTrue((path / "input.mp4").exists())
+                self.assertEqual((path / "input.mp4").read_bytes(), b"video")
+                (path / "scratch-worker").mkdir()
+                (path / "scratch-worker" / "scene.ply").write_bytes(b"scene")
                 for name in digests:
                     (path / (name + ".sog")).write_bytes(b"scene")
                 report("ready", profiles=[dict(id=k, sha256=v) for k, v in digests.items()])
 
             with patch.object(api, "process", process):
                 api.work(job)
-            self.assertFalse((root / "input.mp4").exists())
+            api.sweep()
+            self.assertEqual((root / "input.mp4").read_bytes(), b"video")
+            self.assertFalse((root / "scratch-worker").exists())
+            self.assertEqual(client.get(url + "/assets/input.mp4").status_code, 404)
             self.assertEqual(client.get(url).json()["archive"], "release")
             self.assertEqual(client.get(api.PREFIX).json()["jobs"][0]["archive"], "release")
             ack = url + "/stored"
@@ -111,9 +116,15 @@ class JobTest(unittest.TestCase):
             self.assertEqual(client.get(url + "/assets/quality.sog").status_code, 200)
             for _ in range(2):
                 self.assertEqual(client.post(ack, json=receipt).status_code, 204)
-            self.assertFalse(root.exists())
+            self.assertEqual((root / "input.mp4").read_bytes(), b"video")
+            self.assertFalse(list(root.glob("*.sog")))
             self.assertEqual(client.get(api.PREFIX).json(), {"jobs": []})
             self.assertEqual(client.get(url + "/assets/quality.sog").status_code, 410)
+            with api.database() as db:
+                db.execute("UPDATE jobs SET updated=0 WHERE id=?", (job,))
+            api.sweep()
+            self.assertEqual(client.get(url).status_code, 404)
+            self.assertEqual((root / "input.mp4").read_bytes(), b"video")
 
     def test_retention_preserves_legacy_and_active_jobs(self):
         with TemporaryDirectory() as folder, patch.object(api, "DATA", Path(folder)):
@@ -121,7 +132,10 @@ class JobTest(unittest.TestCase):
             for job in (old, current, active, failed):
                 path = Path(folder) / job
                 path.mkdir()
-                (path / "input.mp4").touch()
+                (path / "input.mp4").write_bytes(job.encode())
+                (path / "lite.sog").write_bytes(b"model")
+                (path / "quality.sog").write_bytes(b"model")
+                (path / "scratch-test").mkdir()
             with sqlite3.connect(api.DATA / "jobs.sqlite3") as db:
                 db.execute("""CREATE TABLE jobs (id TEXT PRIMARY KEY, owner TEXT, token TEXT,
                               digest TEXT, created REAL, updated REAL, state TEXT, manifest TEXT,
@@ -134,13 +148,51 @@ class JobTest(unittest.TestCase):
                                    [(current, "ready"), (active, "extracting"), (failed, "queued")])
                 with patch.object(api, "process", lambda path, report: report("failed")):
                     api.work(failed)
-                self.assertFalse((api.DATA / failed).exists())
+                self.assertEqual((api.DATA / failed / "input.mp4").read_bytes(), failed.encode())
+                self.assertFalse(list((api.DATA / failed).glob("*.sog")))
                 api.sweep()
-                self.assertTrue((api.DATA / old / "input.mp4").exists())
-                self.assertTrue((api.DATA / active / "input.mp4").exists())
-                self.assertFalse((api.DATA / current).exists())
+                for job in (old, current, active, failed):
+                    path = api.DATA / job
+                    self.assertEqual((path / "input.mp4").read_bytes(), job.encode())
+                    keep = job in (old, active)
+                    self.assertEqual((path / "lite.sog").exists(), keep)
+                    self.assertEqual((path / "quality.sog").exists(), keep)
+                    self.assertEqual((path / "scratch-test").exists(), keep)
                 with api.database() as db:
                     self.assertIsNone(db.execute("SELECT id FROM jobs WHERE id=?", (current,)).fetchone())
+
+    def test_restart_preserves_sources_and_retries_model_cleanup(self):
+        with TemporaryDirectory() as folder, patch.object(api, "DATA", Path(folder)):
+            interrupted, partial = ["j_" + c * 24 for c in "ef"]
+            with TestClient(api.app), api.database() as db:
+                for job in (interrupted, partial):
+                    root = api.DATA / job
+                    root.mkdir()
+                    (root / "input.mp4").write_bytes(b"original")
+                    (root / "lite.sog").write_bytes(b"model")
+                    (root / "scratch-recovery").mkdir()
+                    manifest = '{"revision":1,"profiles":[{"id":"lite"}]}' if job == partial else None
+                    db.execute("INSERT INTO jobs(id,state,updated,managed,manifest) VALUES (?,'packing',0,1,?)",
+                               (job, manifest))
+
+            with TestClient(api.app):
+                with api.database() as db:
+                    states = dict(db.execute("SELECT id,state FROM jobs"))
+                    self.assertEqual(states, {interrupted: "failed", partial: "ready"})
+                    db.execute("UPDATE jobs SET updated=0")
+                self.assertFalse((api.DATA / interrupted / "lite.sog").exists())
+                self.assertTrue((api.DATA / partial / "lite.sog").exists())
+                with patch.object(api, "clean_outputs", side_effect=PermissionError), self.assertLogs(level="ERROR"):
+                    api.sweep()
+                self.assertTrue((api.DATA / partial / "lite.sog").exists())
+                api.sweep()
+                with api.database() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
+                for job in (interrupted, partial):
+                    root = api.DATA / job
+                    self.assertEqual((root / "input.mp4").read_bytes(), b"original")
+                    self.assertFalse((root / "scratch-recovery").exists())
+                    self.assertFalse((root / "lite.sog").exists())
 
     def test_mobile_routes_only_serve_the_build(self):
         with TemporaryDirectory() as folder:

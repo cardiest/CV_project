@@ -60,20 +60,21 @@ def report(job, state, *, profiles=None, camera=None, error=None, warning=None):
                    (state, time.time(), error, warning, manifest, job))
 
 
-def clean_files(job, *, remove=False):
-    """Only called for managed job rows after the worker is done."""
+def clean_outputs(job, *, remove_models):
+    """Clean generated artifacts of a finished managed job. Always keep the upload."""
     folder = DATA / job
     if not re.fullmatch(r"j_[a-f0-9]{24}", job) or folder.resolve() != folder:
         raise ValueError("Invalid job directory")
     if not folder.exists():
         return
-    if remove:
-        shutil.rmtree(folder)
-    else:
-        (folder / "input.mp4").unlink(missing_ok=True)
-        for scratch in folder.glob("scratch-*"):
-            if scratch.resolve() == scratch:
-                shutil.rmtree(scratch)
+    # Model expiry also retires the database row. The original stays in place
+    # under its job ID even when the job is no longer in the browser's history.
+    if remove_models:
+        for name in ("lite.sog", "quality.sog"):
+            (folder / name).unlink(missing_ok=True)
+    for scratch in folder.glob("scratch-*"):
+        if scratch.is_dir() and scratch.resolve() == scratch:
+            shutil.rmtree(scratch)
 
 
 def sweep():
@@ -85,7 +86,7 @@ def sweep():
                              WHERE managed=1 AND state IN ('ready','failed','expired')""").fetchall()
     for row in rows:
         try:
-            clean_files(row["id"], remove=row["state"] != "ready")
+            clean_outputs(row["id"], remove_models=row["state"] != "ready")
         except (OSError, ValueError):
             logging.exception("Cleanup deferred for %s", row["id"])
             continue
@@ -122,8 +123,8 @@ def work(job):
         managed = db.execute("SELECT managed FROM jobs WHERE id=?", (job,)).fetchone()[0]
     if managed:
         try:
-            clean_files(job, remove=final[0] == "failed")
-        except OSError:
+            clean_outputs(job, remove_models=final[0] == "failed")
+        except (OSError, ValueError):
             logging.exception("Cleanup deferred for %s", job)
     report(job, final[0], **final[1])
 
@@ -353,8 +354,8 @@ def stored(request: Request, job: str, receipt: Receipt):
     with database() as db:
         db.execute("UPDATE jobs SET state='expired', manifest=NULL WHERE id=? AND managed=1", (job,))
     try:
-        clean_files(job, remove=True)
-    except OSError:
+        clean_outputs(job, remove_models=True)
+    except (OSError, ValueError):
         logging.exception("Cleanup deferred for %s", job)
 
 
