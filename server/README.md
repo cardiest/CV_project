@@ -67,9 +67,8 @@ development listener and diagnostics. Use `-Stop` to drain and shut down.
   and sends 202 after queueing. Up to four jobs can wait. Before parsing
   a request, allow two concurrent uploads and twelve attempts per minute
   globally. Require 5 GiB plus twice the request size free on the jobs volume.
-- `GET /api/v1/jobs/{id}` returns state and elapsed time. The worker extracts
-  frames at 2 FPS and samples up to `JOB_FRAMES` (default 31). Set this to
-  16 before launch for a smaller memory budget. Compression runs in order
+- `GET /api/v1/jobs/{id}` returns state and elapsed time. The worker selects
+  up to 80 inputs during `extracting`. Compression runs in order
   from one reconstruction, first 250k then 1M. Only validated SOGs become
   accessible. The status links to the current manifest. A failed second pass
   preserves Lite. See [the contract](../docs/ARCHITECTURE.md).
@@ -90,6 +89,29 @@ development listener and diagnostics. Use `-Stop` to drain and shut down.
   keep that result. Other interrupted work reports a failure. Stop the
   process before maintaining its data directory.
 
+## Adaptive keyframe selection
+
+The [worker](pipeline.py) uses the [same selector](../scripts/frame_selection.py)
+as the [quality study](../results/quality-vs-2fps.md). K5b estimates the input
+count from optical flow. F selects the sequence by dynamic programming over
+sharpness, exposure, track retention, spatial coverage and time/motion spacing.
+
+1. Decode the full clip at 6 fps into 320 × 320 grayscale center crops. The
+   60-second upload limit bounds this pass to 360 candidates.
+2. Keep at least one input per sliding window of three candidates when feasible.
+   If tracking is weak on most adjacent pairs, sample evenly at the minimum
+   density (`weak_tracking`). If the minimum would exceed the budget, use the
+   full budget uniformly across the clip including both ends (`density_infeasible`).
+   This happens above 240 candidates with the default budget.
+3. Decode the selected indices on the same 6 fps grid at source resolution.
+   AnySplat consumes the ordered JPEGs in one pass. The private `worker.log`
+   records the policy, grid rate, candidate count, cap, chosen zero-based grid
+   indices, actual input count and fallback reason on the `[selection]` line.
+
+`JOB_FRAMES` optionally lowers the input cap for smaller GPUs. The default and
+hard maximum are both 80. Values below 2 are raised to 2. Remove any legacy
+`JOB_FRAMES=31` override before starting the service to use the new default.
+
 ## Compare phone and server throughput
 
 With `server.preview` running, open `/network.html` on the phone and tap
@@ -109,7 +131,9 @@ access and phone backgrounding. Use the IP for the selected adapter.
 ## Check the API
 
 With `httpx` installed in the same environment, run
-`python -m unittest server.test_api` from the repository root. The test uses
+`python -m unittest server.test_api server.test_pipeline scripts.test_selection_pilot`
+from the repository root. The extraction tests use synthetic videos and real
+FFmpeg to check frame placement, both fallbacks and the 80-view cap. The API test uses
 a temporary database, the sample clip and a stub queue. It checks input
 validation, duplicate submission, manifest publication, partial failure
 and access across sessions without starting an inference job.

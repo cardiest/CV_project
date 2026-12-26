@@ -10,7 +10,8 @@ import cv2
 import numpy as np
 
 from replay_frame_sweep import load_split, replay
-from selection_pilot import FPS, MAX_DENSITY_GAP, adaptive_frames, candidates
+from frame_selection import FPS, MAX_DENSITY_GAP, adaptive_frames
+from selection_pilot import candidates
 
 
 POLICIES = {"h": "hybrid", "d": "per_second", "c": "continuous", "f": "floor"}

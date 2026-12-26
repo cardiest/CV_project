@@ -2,11 +2,11 @@
 
 [Experiment design](../docs/EXPERIMENT_DESIGN.md) · [Per-view measurements](quality-vs-2fps.json) · [Source and replay](../scripts/quality_pilot.py)
 
-**Adaptive selection improved both delivered profiles on both clips.** At equal final Gaussian counts the classroom gained 0.130 dB in Quality and 0.230 dB in Lite. The indoor desk clip gained 1.717 and 1.837 dB respectively. The classroom gains were concentrated in harder views. The indoor gains were more widespread. The current worker still defaults to 2 fps.
+**Adaptive selection improved both delivered profiles on both clips.** At equal final Gaussian counts the classroom gained 0.130 dB in Quality and 0.230 dB in Lite. The indoor desk clip gained 1.717 and 1.837 dB respectively. The classroom gains were concentrated in harder views. The indoor gains were more widespread. The [worker](../server/pipeline.py) has since adopted K5b + F. The scores below are from the offline comparison.
 
 ## What the comparisons test
 
-- **2 fps** is the current worker's baseline K0. The classroom clip yields 31 inputs and the indoor clip yields 24. Extraction preserves the original FFmpeg sampling phase. The default 31-input limit does not discard any frames from either clip.
+- **2 fps** is the original worker's baseline K0. The classroom clip yields 31 inputs and the indoor clip yields 24. Extraction preserves the original FFmpeg sampling phase. The default 31-input limit does not discard any frames from either clip.
 - **Adaptive** is K5b + F from the [previous ablation](density-pilot.md). It estimates the count from adjacent motion, scores quality, tracking and spatial coverage and penalizes irregular spacing on the combined time and motion curve. The maximum gap is three 6 fps candidate steps. The resulting 47 and 54 inputs are exactly the previously recorded hybrid selections. No tuning used the new packaged results.
 - **Matched uniform** is the control for placement. It takes the same 47 or 54 inputs from the same 6 fps pool, rounding evenly spaced indices across both endpoints. Each comparison of adaptive with uniform holds the input count fixed. A change from 2 fps to matched uniform includes the new count, phase and endpoints.
 
@@ -54,10 +54,22 @@ The two explicit quota variants from the [density study](density-pilot.md) were 
 
 ## Protocol and limits
 
-1. Use the [classroom](frame-sweep.json) and [indoor](indoor-pilot.json) source splits with 45 and 34 held-out real images. Match each source by SHA-256. Verify the 2 fps extraction against native-rate JPEGs byte for byte. The 6 fps candidate sets exclude every test image. Recompute F and U and verify their exact source indices.
+1. Use the [classroom](frame-sweep.json) and [indoor](indoor-pilot.json) source splits with 45 and 34 held-out real images. Match each source by SHA-256. Verify the original 2 fps extraction against native-rate JPEGs byte for byte. The 6 fps candidate sets exclude every test image. Recompute F and U and verify their exact source indices.
 2. Reconstruct all six inputs with frozen AnySplat and VGGT weights at 448 × 448. Use [the worker's PLY preparation](../server/prepare.py) and SplatTransform 3.13.1. Generate Lite and Quality **independently** from each canonical model with `--decimate-adaptive`, targeting 250,000 and 1,000,000 Gaussians. Encode with the worker's CPU SOG v3 settings, check each archive and decode it back to PLY for evaluation. The file-size table uses decimal MB.
 3. Interpolate each reconstruction's predicted cameras at identical held-out timestamps. Use the same cameras for all three versions of that reconstruction. Follow the [gsplat protocol](frame-sweep.md#method-and-limits) for RGB rendering and compute scores on floating-point pixels before JPEG encoding. The comparisons cover six reconstructions, twelve SOG files and 711 renders across three model versions.
 4. Compare each clip separately. These are two previously studied videos, with correlated test images sampled on the same recorded trajectories. The measurements include camera interpolation, pose error, reflections and scene motion. They describe decoded model quality in the local renderer. They do not measure the phone browser's exact pixels, independent geometry accuracy or performance on unseen scenes. Each package was built once.
+
+## Service integration check
+
+Both original clips passed through the local job API, GPU worker and both SOG
+downloads. The worker delivered 47 classroom and 54 indoor frames to AnySplat.
+All 101 input JPEGs matched the adaptive pilot inputs byte for byte. Each
+download matched its own manifest digest. The packaged files differed from the
+offline archives, so the four downloads were decoded and rendered against the
+same 45 and 34 reference images using the saved pilot cameras. Across the four
+clip/profile pairs the largest absolute change in **mean** PSNR was below
+0.0002 dB and in mean SSIM below 0.00003. This checks the integration on
+the original clips without introducing new evaluation scenes.
 
 ## Reproduction
 

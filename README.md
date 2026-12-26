@@ -5,6 +5,7 @@
 > **指导学长**：李林飞（Linfei Li）
 > **公网入口**　[https://3d.wyrnm.top](https://3d.wyrnm.top) 由本机 GPU 服务经 frp 提供。电脑开机联网且服务运行时可上传和重建。启动与停止方式见[部署说明](docs/PUBLIC_DEPLOYMENT.zh-CN.md)。
 > **当前状态**　[手机 Web 应用](web/README.md)已接入系统相机入口、选片预览、上传、任务进度和双档 3DGS 查看。桌面 Chrome 已实传教室视频并完成本机 GPU 重建。手机原生相机唤起和真机性能待验收。
+> **项目创新点 · 自适应关键帧选择**　[服务端](server/pipeline.py)默认以 6 fps 分析整段视频，按光流运动量确定输入数量，再结合清晰度、曝光、跟踪可靠性和画面覆盖，用[动态规划](scripts/frame_selection.py)选出最多 80 帧。预算允许时每连续 3 个候选至少保留 1 个。在相同的 100 万高斯预算下，教室和室内桌面两段视频的平均 PSNR 比原 2 fps 方案分别提高 0.130 和 1.717 dB。[实验设计](docs/EXPERIMENT_DESIGN.zh-CN.md) · [画质对照与局限](results/quality-vs-2fps.md)
 > **设计文档**　[手机端架构](docs/MOBILE_ARCHITECTURE.zh-CN.md) · [项目总架构](docs/ARCHITECTURE.zh-CN.md) · [公网部署与数据清理](docs/PUBLIC_DEPLOYMENT.zh-CN.md) · [Mobile architecture](docs/MOBILE_ARCHITECTURE.md)
 > **语言说明**：本文件为中文技术文档，课程最终提交的代码、注释、PPT 和报告需按页面要求使用英文。
 > **安全说明**：本文件不包含任何 SSH 密码、密钥或 API token；所有路径均为工程路径。
@@ -27,6 +28,8 @@
 Python 环境、缓存和日志。它们由 `scripts/` 生成或另行提供。
 
 ### 快速开始
+
+使用自适应选帧请按[服务启动说明](server/README.md)运行。下方命令和教室示例保留原来的 2 fps 离线基线，方便复现实验。
 
 ```bash
 cd project6-anysplat

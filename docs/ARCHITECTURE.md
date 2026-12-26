@@ -102,12 +102,12 @@ The [classroom experiment](../results/metrics.json) sampled 31 frames from 15.61
 | Stage | Reuse and changes |
 | --- | --- |
 | Provisioning | Run [clone_anysplat.sh](../scripts/clone_anysplat.sh), [setup_env.sh](../scripts/setup_env.sh) and [download_weights.sh](../scripts/download_weights.sh) at deployment. Check the patch, both weight sets and CUDA before accepting jobs |
-| Frame extraction | Run [extract_frames.sh](../scripts/extract_frames.sh) in a fresh output directory. Check orientation metadata, decoding and usable frame count. Explain the square center crop during capture |
-| Inference | Use [run_infer.py](../scripts/run_infer.py) to sample up to 31 views across the entire clip. One pass predicts poses and Gaussians. Log selected indices and effective settings |
+| Frame extraction | The [worker](../server/pipeline.py) analyzes 6 fps grayscale center crops. The [selector](../scripts/frame_selection.py) estimates the count from motion and selects views by dynamic programming with a minimum density when feasible. The worker exports only those source-resolution JPEGs and logs the selection |
+| Inference | [run_infer.py](../scripts/run_infer.py) reads every selected image in order, up to 80. A single pass predicts poses and Gaussians |
 | Packaging | Read matching PLY and poses, then publish profiles incrementally with SplatTransform. Reuse raw outputs for retries |
 | Diagnostics | The [official rendering script](../scripts/run_official_inference.sh) runs inference again. Keep it for offline checks and omit RGB and depth video generation from the request path |
 
-**Existing commands.** Run from the repository root on Linux. `JOB` denotes an absolute directory created by the server for one job with a validated input. These commands cover extraction and reconstruction.
+**Historical 2 fps baseline.** These Linux commands reproduce K0 in an isolated directory. For adaptive uploads use the [service instructions](../server/README.md#adaptive-keyframe-selection).
 
 ```bash
 bash scripts/extract_frames.sh "$JOB/input/video.mp4" "$JOB/frames" 2
@@ -247,7 +247,7 @@ CV_project/
 
 ### Evaluation protocol
 
-The [experiment design and classroom results](EXPERIMENT_DESIGN.md) cover adaptive view counts, fixed-count controls and Gaussian simplification. The service defaults to 31 input views. Offline inference also succeeded with 36 and 40 views on the classroom clip.
+The service defaults to K5b + F with an 80-view cap. The [experiment design](EXPERIMENT_DESIGN.md) and [paired results](../results/quality-vs-2fps.md) compare the original 2 fps baseline, matched uniform inputs and adaptive selection on two clips.
 
 | Question | Method | Measurements |
 | --- | --- | --- |

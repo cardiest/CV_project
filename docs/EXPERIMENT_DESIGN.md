@@ -2,7 +2,7 @@
 
 [System architecture](ARCHITECTURE.md) · [Chinese engineering notes](EXPERIMENT_DESIGN.zh-CN.md) · [Model credits](../THIRD_PARTY_NOTICES.md)
 
-**Does adaptive selection improve reconstruction over the worker's 2 fps input?** Compare image quality on the same held-out photographs from each clip at equal final Gaussian budgets. Report the downloadable Quality and Lite profiles first. Use uncompressed models and count-matched uniform controls to explain differences. The local experiment caps a forward pass at 80 inputs.
+**Does adaptive selection improve reconstruction over the original worker's 2 fps input?** Compare image quality on the same held-out photographs from each clip at equal final Gaussian budgets. Report the downloadable Quality and Lite profiles first. Use uncompressed models and count-matched uniform controls to explain differences. The local experiment caps a forward pass at 80 inputs.
 
 **The primary method follows the previous recommendation, K5b + F.** Estimate view demand from motion, then place frames using quality, tracking, coverage and hybrid spacing with a maximum gap. This changes the input from 31 to 47 views in the [classroom](../results/selection-pilot.md) and from 24 to 54 in the [indoor desk scene](../results/indoor-pilot.md). F reproduced the original H paths on both clips. Fixed 48 and the two explicit quota policies are ablations.
 
@@ -15,7 +15,7 @@
 
 The pilot used a 15.61 s Redmi K70 Pro classroom clip. Study G uses the uniform K0 reconstruction with **4,071,524 Gaussians** in a 276,864,049-byte PLY. The K4 capacity probe below uses different frames. The [historical benchmark](../results/metrics.json) contains 4,062,946 Gaussians from another run. Keep these records separate.
 
-Both studies keep the AnySplat and VGGT weights frozen. The placement experiments ran offline. The worker defaults remain unchanged.
+Both studies keep the AnySplat and VGGT weights frozen. The [worker](../server/pipeline.py) now uses K5b + F by default and shares the [selector](../scripts/frame_selection.py) with the offline experiments. In the integration check all 47 classroom and 54 indoor source-resolution JPEGs matched the corresponding pilot inputs byte for byte.
 
 ## 2. K · Adaptive keyframe selection
 
@@ -27,7 +27,7 @@ Both studies keep the AnySplat and VGGT weights frozen. The placement experiment
 2. **Test placement.** U and F receive the same input count and 6 fps candidate pool. U spaces inputs uniformly. F uses the dynamic program. Comparing K0 with U changes count, sampling phase and endpoints together.
 3. **Check the spread of the gains.** Report per-clip means, tenth-percentile PSNR, improved-view counts and examples of regressions. The 79 held-out images are correlated observations from two clips.
 
-Arrows run from the 2 fps worker to adaptive selection. PSNR and its tenth percentile (P10) are in dB. The final column counts views with higher PSNR. Differences use unrounded scores.
+Arrows run from the original 2 fps worker to adaptive selection. PSNR and its tenth percentile (P10) are in dB. The final column counts views with higher PSNR. Differences use unrounded scores.
 
 | Clip and profile | Inputs | PSNR | Δ PSNR | SSIM | Δ P10 | PSNR wins |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -46,11 +46,11 @@ Both SOG profiles were decoded and rendered with gsplat using interpolated poses
 
 ### Controls and ablations
 
-The [worker](../server/pipeline.py) extracts at 2 fps, up to 120 images. [Inference](../scripts/run_infer.py) samples evenly over the sorted images when their count exceeds `JOB_FRAMES` (default 31). On this clip, 2 fps yields exactly 31 images. Increasing that setting alone would supply no extra images. The 6 fps pool provides 94 candidates. The model accepts a variable number of views.
+The original worker extracted up to 120 images at 2 fps and subsampled them uniformly above 31 views. This yielded exactly 31 classroom images. The current worker selects 47 from 94 candidates at 6 fps. [Inference](../scripts/run_infer.py) consumes the entire selected sequence.
 
 | ID | Selection rule | Pilot status |
 | --- | --- | --- |
-| K0 | Current uniform sampling | Measured |
+| K0 | Original uniform sampling | Measured |
 | K1 | Frame quality Q only | Planned |
 | K2 | K1 plus tracking score A | Planned |
 | K3 | K2 plus grid coverage and motion score B | Planned |
@@ -106,7 +106,7 @@ A weak pair has `o < 0.35` **or** `n < 30`. Around 12 s, K0 tracked 8 points fro
 
 **Cap one 448 × 448 forward pass at 80 views on this laptop for latency.** In the [historical stress test](../results/frame-sweep.md), shared GPU memory rose from a 0.080 GiB baseline at 39 views to 0.205 GiB at 40 and 8.143 GiB at 80. Inference jumped from 35.2 s at 80 to 189.6 s at 88. The new study stops at 80 and retains the historical rows for reference. Reduce the cap under load.
 
-**Keep the candidate pool separate from the model input.** Analyze the entire clip at 6 fps with original IDs and presentation times. The 15.61 s clip yields 94 candidates and a 60 s clip about 360. The worker's existing 120-image cutoff would lose everything after 20 s. For N candidates, set `C = min(N, 80, current resource allowance)` and reject fewer than two usable frames. Export only the final K original-resolution images in time order. Run AnySplat once without resampling down to 31.
+**Keep the candidate pool separate from the model input.** The worker analyzes 320 × 320 grayscale center crops at 6 fps, up to 360 candidates for a 60 s clip. For N candidates, set `C = min(N, 80, JOB_FRAMES)` and reject fewer than two usable frames. `JOB_FRAMES` defaults to 80 and can reduce the cap. The second decode uses the same time grid and exports only the final K original-resolution images in time order for a single AnySplat pass.
 
 #### Count policies
 
@@ -142,7 +142,7 @@ E_H(i,j) = E(i,j) - 0.35 ((K-1)(P(j)-P(i)) - 1)^2
 
 Keep the K4 frame term, endpoint rules and backtracking. Compare A and H at equal K to isolate the spacing penalty. Compare A33 and A47 to isolate the count policy under the same placement rule. Avoid ranking raw cumulative scores across counts.
 
-**Fallbacks for integration.** If more than half the adjacent pairs are weak, use uniform sampling at `min(C, max(2, round(2N/6)))` views. On longer clips or smaller budgets extend the maximum index gap to at least `max(6, ceil((N-1)/(K-1)))` and cache the required pairs. If no path reaches the end, fall back to uniform sampling at the same count. After a real GPU allocation failure, release the failed process and retry once at a lower verified count if available. Log the cap, actual count, timestamps and fallback reason. The offline scripts match the video fingerprint to the classroom or indoor desk split. Long clips and service recovery remain future work.
+**Worker fallbacks.** If `ceil(N/3) > C`, select C evenly spaced views including both endpoints and record `density_infeasible`. Otherwise, if more than half of adjacent pairs are weak, select the centers of `max(2, ceil(N/3))` equal intervals and record `weak_tracking`. With reliable tracking, use the larger of the minimum density count and K5b. The private job file `worker.log` records grid rate, pool size, cap, actual count, zero-based grid indices and fallback reason. GPU memory failures still report `GPU_OOM`.
 
 #### Classroom placement pilot
 
@@ -166,7 +166,7 @@ The [indoor comparison](../results/indoor-pilot.md) reused the classroom setting
 
 | Policy | Inputs | PSNR ↑ | SSIM ↑ | P10 PSNR ↑ |
 | --- | ---: | ---: | ---: | ---: |
-| K0 worker baseline | 24 | 19.024 | 0.6750 | 15.98 |
+| K0 original worker baseline | 24 | 19.024 | 0.6750 | 15.98 |
 | U39 uniform | 39 | 20.176 | 0.7256 | 17.25 |
 | U48 uniform | 48 | 20.357 | 0.7356 | 17.38 |
 | Q48 stratified quality | 48 | 20.391 | 0.7272 | 17.45 |
@@ -185,7 +185,7 @@ The [indoor comparison](../results/indoor-pilot.md) reused the classroom setting
 
 #### K10 · Minimum sampling density and motion allocation
 
-The [offline selector](../scripts/selection_pilot.py) requires an input in every sliding window of three 6 fps candidates, including both ends. This guarantees two inputs per full second on the candidate grid. Raise K5b to at least `ceil(N / 3)` when possible. If even the cap cannot support this density, sample uniformly at the available budget and report `density_infeasible`. Neither clip needed a fallback or a change in count.
+The [shared selector](../scripts/frame_selection.py) requires an input in every sliding window of three 6 fps candidates, including both ends. This guarantees two inputs per full second on the candidate grid. Raise K5b to at least `ceil(N / 3)` when possible. If even the cap cannot support this density, sample uniformly at the available budget and report `density_infeasible`. Neither clip needed a fallback or a change in count.
 
 Keep K9 scoring and split each adjacent pair's clipped motion between its endpoints. **D** reserves two slots per full second and rounds motion-weighted extras by largest remainder. **C** assigns each candidate a base mass of 1/3 and distributes the balance by motion. Every prefix of the selection must stay within the floor and ceiling of cumulative demand. C was added after reviewing the classroom D results. **F** retains the original hybrid scores and imposes only the three-step gap limit, isolating the cost of computing fewer pairs.
 
@@ -213,9 +213,9 @@ The same 94 candidates were exported at full resolution with FFmpeg JPEG quality
 
 The first process limited the PyTorch allocator to 9.35 GiB. It ran 31 and 33 views and hit that limit at 36 and 34. A fresh process with the service's native allocator and no added cap completed 36 and 40. Each process loaded the model once. The single-run timings exclude loading, selection, export, SOG generation and phone rendering. They cannot establish a speed ranking. Allocated and reserved memory overlap.
 
-**Follow-up measurements.** The [extended sweep](../results/frame-sweep.md) compares the original 31-view input with higher counts, including matched uniform controls at 48, 64 and 80. The 39-view pass stayed at the process's baseline shared memory usage. Adaptive 48 improved mean SSIM over uniform 48 by 0.0082. Going from 80 to 88 views raised forward time from 35.2 to 189.6 seconds. Test 39 as a low-memory option and 44–56 for quality on this device. Check other scenes and packing costs before choosing a production limit.
+**Follow-up measurements.** The [extended sweep](../results/frame-sweep.md) compares the original 31-view input with higher counts, including matched uniform controls at 48, 64 and 80. The 39-view pass stayed at the process's baseline shared memory usage. Adaptive 48 improved mean SSIM over uniform 48 by 0.0082. Going from 80 to 88 views raised forward time from 35.2 to 189.6 seconds. Test 39 as a low-memory option and 44–56 for quality on this device. The current service caps inputs at 80.
 
-The largest successful offline run used 144 views and took 1,660.4 s. It exceeded both the worker's 120-image extraction cap and its 1,200 s subprocess timeout. The exact hardware ceiling remains unknown.
+The largest successful offline run used 144 views and took 1,660.4 s. It exceeded both the original worker's 120-image extraction cap and its 1,200 s subprocess timeout. The exact hardware ceiling remains unknown.
 
 ## 3. G · Gaussian pruning and merging
 
@@ -290,7 +290,7 @@ Test the unweighted baseline first, then visibility weighting, then edge protect
 2. **Repeat K on new scenes.** Freeze the 40 px target and hybrid weights. Compare K0, K5b + F and count-matched U on the Quality and Lite profiles of G3. Report per-scene PSNR, SSIM, LPIPS, P10 PSNR, fraction of improved views, coverage and success rate. Use raw models, K5a, A, H, fixed Q48 and H48 for ablations. Apply C to all fixed controls too. Check memory and end-to-end latency separately at 39, 64 and 80 inputs.
 3. **Run G separately.** Freeze a single reconstruction per scene. Compare G0–G5, including the unpruned encoding control. Save per-view scores, worst views and matched crops of windows, text and desk edges. Repeat cold and warm timings at least three times each and report medians with individual observations.
 4. **Check the phone.** On a Redmi K70 Pro, record browser, network, canvas resolution and thermal conditions. Measure upload confirmation to first interaction, download, switching, active FPS and P95 frame time on the same 30 s path. Check offline interaction and record failures or WebGL context loss. Phone measurements are pending.
-5. **Integrate only after comparison.** Proposed `server/keyframes.py` would supply ordered frames before inference without resampling. Proposed `server/pruning.py` would receive the raw PLY and poses before canonicalization. Keep the original camera framing and both independent profile budgets. Proposed `FRAME_STRATEGY` and `PRUNE_STRATEGY` switches would default to K0 and G3. Enable alternatives only when repeated tests show the intended benefit at acceptable quality and latency.
+5. **Hold the selector fixed during pruning experiments.** The worker uses K5b + F and G3. Reuse the same inputs and raw reconstruction, keeping initial camera framing and both profile budgets fixed. Check quality and latency before changing compression.
 
 For each run, retain scene and run IDs, Git revision, local patches, software and hardware versions, seeds, settings, frame timestamps, camera splits, stage timings, artifact sizes, per-view metrics and failures. Store large files under ignored `outputs/` and publish only reviewed, anonymized summaries under `results/`. The [selection pilot](../scripts/selection_pilot.py) and [replay script](../scripts/replay_frame_sweep.py) are tracked.
 

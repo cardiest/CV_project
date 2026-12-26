@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from scripts import selection_pilot as sp
+from scripts import frame_selection as sp
 
 
 def pair_stats(motion):
@@ -86,6 +86,17 @@ class DensitySelectionTest(unittest.TestCase):
             sp.adaptive_frames([blank])
         with self.assertRaises(ValueError):
             sp.adaptive_frames([blank] * 90, count=81)
+
+    def test_worker_limit_is_a_cap_not_a_target(self):
+        blank = np.zeros((320, 320), dtype=np.uint8)
+        ids, reason = sp.adaptive_frames([blank] * 19, policy="floor", limit=16)
+        self.assertEqual((len(ids), reason), (7, "weak_tracking"))
+        ids, reason = sp.adaptive_frames([blank] * 19, policy="floor", limit=5)
+        self.assertEqual((len(ids), reason), (5, "density_infeasible"))
+        self.assertEqual((ids[0], ids[-1]), (0, 18))
+        for limit in (1, 81):
+            with self.assertRaises(ValueError):
+                sp.adaptive_frames([blank] * 19, policy="floor", limit=limit)
 
 
 if __name__ == "__main__":

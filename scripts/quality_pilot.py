@@ -18,7 +18,8 @@ import numpy as np
 from plyfile import PlyData
 
 from replay_frame_sweep import ROOT, decode, interpolate, load_split, render, save_image
-from selection_pilot import adaptive_frames, candidates
+from frame_selection import adaptive_frames
+from selection_pilot import candidates
 
 SERVER = ROOT / "server"
 CLI = SERVER / "node_modules/@playcanvas/splat-transform/bin/cli.mjs"
@@ -60,7 +61,7 @@ def selections(video, split):
 
 
 def verify_baseline(video, frames, inputs):
-    """Check JPEGs and sampling phase against the worker's actual extraction command."""
+    """Check JPEGs and sampling phase against the original 2 fps worker command."""
     with TemporaryDirectory() as scratch:
         tmp = Path(scratch)
         subprocess.run(

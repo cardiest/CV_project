@@ -9,12 +9,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
+import cv2
 import imageio_ffmpeg
+import numpy as np
+
+from scripts.frame_selection import CANDIDATE_FILTER, FPS, MAX_VIEWS, SIZE, adaptive_frames
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 TRANSFORM = HERE / "node_modules/@playcanvas/splat-transform/bin/cli.mjs"
-FRAMES = int(os.getenv("JOB_FRAMES", "31"))
+MAX_SECONDS = 60
+FRAME_LIMIT = min(MAX_VIEWS, max(2, int(os.getenv("JOB_FRAMES", str(MAX_VIEWS)))))
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 
 
@@ -38,9 +43,42 @@ def validate(video):
     if result.returncode or not duration:
         return 422
     seconds = int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])
-    if not 1 <= seconds <= 60 or int(stream[2]) * int(stream[3]) > 4096 * 2160:
+    if not 1 <= seconds <= MAX_SECONDS or int(stream[2]) * int(stream[3]) > 4096 * 2160:
         return 422
     return None
+
+
+def extract_frames(video, frames, log, *, limit=FRAME_LIMIT):
+    """Score the full timeline, then export only the selected views at source resolution."""
+    frames.mkdir()
+    raw = subprocess.run(
+        [*decoder(video), "-vf", CANDIDATE_FILTER, "-frames:v", str(MAX_SECONDS * FPS),
+         "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+        stdout=subprocess.PIPE, stderr=log, timeout=1200, check=True,
+    ).stdout
+    images = np.frombuffer(raw, dtype=np.uint8).reshape(-1, SIZE, SIZE)
+    if len(images) < 2:
+        return 0
+
+    cv2.setNumThreads(4)
+    cv2.setRNGSeed(42)
+    ids, reason = adaptive_frames(images, policy="floor", limit=limit)
+    selection = dict(policy="K5b+F", fps=FPS, candidates=len(images), limit=limit,
+                     count=len(ids), indices=ids, fallback=reason)
+    log.write(("[selection] " + json.dumps(selection) + "\n").encode())
+    log.flush()
+
+    # Both passes use the same fps grid. Passthrough prevents FFmpeg from filling
+    # skipped timestamps with duplicate JPEGs when the selected gaps vary.
+    keep = "+".join(f"eq(n,{i})" for i in ids)
+    subprocess.run(
+        [*decoder(video), "-vf", f"fps={FPS},select='{keep}'", "-fps_mode", "passthrough",
+         "-frames:v", str(len(ids)), "-q:v", "2", frames / "%05d.jpg"],
+        stdout=log, stderr=subprocess.STDOUT, timeout=1200, check=True,
+    )
+    if len(list(frames.glob("*.jpg"))) != len(ids):
+        raise ValueError("Incomplete adaptive frame extraction")
+    return len(ids)
 
 
 def process(folder, report):
@@ -50,7 +88,6 @@ def process(folder, report):
     with TemporaryDirectory(dir=folder, prefix="scratch-") as scratch, (folder / "worker.log").open("wb") as log:
         work = Path(scratch)
         frames = work / "frames"
-        frames.mkdir()
         env = dict(os.environ, FRAMES_DIR=str(frames), OMP_NUM_THREADS="8", PYTHONUTF8="1")
         if (ROOT / "tools/AnySplat").is_dir():
             env.setdefault("ANYSPLAT_DIR", str(ROOT / "tools/AnySplat"))
@@ -63,14 +100,12 @@ def process(folder, report):
 
         try:
             report(phase)
-            run(*decoder(video), "-vf", "fps=2", "-frames:v", "120", "-q:v", "2", frames / "%05d.jpg")
-            if len(list(frames.glob("*.jpg"))) < 2:
+            if extract_frames(video, frames, log) < 2:
                 return report("failed", error="INSUFFICIENT_FRAMES")
 
             phase = "reconstructing"
             report(phase)
-            run(sys.executable, "-u", ROOT / "scripts/run_infer.py", "--frames", str(FRAMES),
-                "--out", work / "scene.ply")
+            run(sys.executable, "-u", ROOT / "scripts/run_infer.py", "--out", work / "scene.ply")
 
             phase = "packing"
             report(phase)

@@ -3,4 +3,6 @@ fastapi>=0.115,<1
 uvicorn>=0.34,<1
 python-multipart>=0.0.20
 imageio-ffmpeg>=0.6
+numpy
+opencv-python
 plyfile>=1

@@ -102,12 +102,12 @@ sequenceDiagram
 | 阶段 | 复用与改造 |
 | --- | --- |
 | 环境准备 | 在部署时依次运行 [clone_anysplat.sh](../scripts/clone_anysplat.sh)、[setup_env.sh](../scripts/setup_env.sh)、[download_weights.sh](../scripts/download_weights.sh)。检查补丁、两套权重和 CUDA，服务启动后不再逐任务下载 |
-| 抽帧 | 沿用 [extract_frames.sh](../scripts/extract_frames.sh)，在新目录中抽帧。检查视频旋转信息、解码结果和有效帧数。前端提示用户模型会对图像中心做方形裁切 |
-| 推理 | 用 [run_infer.py](../scripts/run_infer.py) 从整段视频等间隔选择至多 31 帧，一次推理得到位姿和高斯。保存被选帧索引和实际配置，便于复现 |
+| 抽帧 | [服务端](../server/pipeline.py)按 6 fps 提取中心裁切灰度图。[选帧算法](../scripts/frame_selection.py)按运动量确定帧数，预算允许时以最低密度为约束做动态规划。只导出选中的原分辨率 JPEG，并记录选帧日志 |
+| 推理 | [run_infer.py](../scripts/run_infer.py)按时间顺序读取全部选中图像，最多 80 帧，一次推理得到位姿和高斯 |
 | 打包 | 读取同一任务的 PLY 和相机参数，用 SplatTransform 分档发布模型。失败时复用原始结果 |
 | 调试与评估 | [官方渲染脚本](../scripts/run_official_inference.sh)会重新推理，只用于离线对照。对外服务无需再生成 RGB 和深度视频 |
 
-**复用现有命令。** 在 Linux 仓库根目录执行，`JOB` 指向服务端为该任务创建的绝对路径，输入已校验并保存。以下两条命令覆盖抽帧和重建。
+**原 2 fps 对照组。** 以下 Linux 命令用于在独立目录复现 K0。自适应选帧的上传流程见[服务启动说明](../server/README.md#adaptive-keyframe-selection)。
 
 ```bash
 bash scripts/extract_frames.sh "$JOB/input/video.mp4" "$JOB/frames" 2
@@ -247,7 +247,7 @@ CV_project/
 
 ### 怎么衡量效果
 
-[实验设计与教室样片结果](EXPERIMENT_DESIGN.zh-CN.md)记录了自适应帧数、固定帧数对照与高斯精简方案。服务默认最多输入 31 帧，同一教室视频已在本机离线跑通 36 帧和 40 帧推理。
+服务默认使用 K5b + F，输入上限为 80 帧。[实验设计](EXPERIMENT_DESIGN.zh-CN.md)和[双视频画质对照](../results/quality-vs-2fps.md)比较了原 2 fps、同帧数均匀采样与自适应选帧。
 
 | 问题 | 实验方法 | 记录指标 |
 | --- | --- | --- |
