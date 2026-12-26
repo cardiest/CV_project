@@ -112,17 +112,51 @@ sharpness, exposure, track retention, spatial coverage and time/motion spacing.
 hard maximum are both 80. Values below 2 are raised to 2. Remove any legacy
 `JOB_FRAMES=31` override before starting the service to use the new default.
 
+## Adaptive Gaussian pruning
+
+The worker uses [adaptive pruning](../scripts/adaptive_pruning.py) by default
+in the existing `packing` phase for reconstructions above the Quality budget.
+It computes the viewer camera from the full reconstruction first. The pruner
+runs in a separate process so that its CUDA allocations are released before
+SplatTransform starts. It reads `canonical.ply`, `classroom_poses.pt` and
+the ordered JPEGs consumed by AnySplat, starting at `frames/00001.jpg`. It checks the
+numbering and pose count. No offline split or test images are required.
+
+Up to eight views provide image gradients and projected footprints. Each
+occupied 4×4 tile retains a representative. The sampler estimates the count
+from opacity, projected radius and edge strength and can round up near a full
+merge boundary. It allocates the count by projected area with seed 42 and
+corrects tile opacity after sampling. The usual ceiling is 4,194,304 rows.
+Opacity and coverage floors take precedence. See the [study](../results/adaptive-pruning.md)
+for the rule, measurements and image quality tradeoffs.
+
+To replay a captured scratch directory, run
+`python scripts/adaptive_pruning.py <scratch> --minimum 1000000` from the
+repository root. Use a private copy containing the same PLY, poses and JPEGs.
+The command writes `pruned.ply` and `pruning.json` in that copy. The worker
+and the offline runner share the same sampling implementation. Gradient
+magnitudes use an explicit square root and tile sums use fixed-point
+accumulation to avoid changes from buffer alignment and CUDA summation order.
+
+The private `[packing]` entry for `prune` logs the raw count, demand, kept
+count, protected tiles, edge counts and opacity errors. The worker verifies the
+row count and finite logit opacity in `pruned.ply`. A failed subprocess or
+invalid intermediate falls back to the original shared route. Inputs already
+within the Quality budget skip pruning. All intermediate files remain in the
+job's temporary workspace.
+
 ## Shared Gaussian packing
 
-The [packer](../scripts/gaussian_packing.py) reads the canonical PLY after a
-single reconstruction. It reuses complete adaptive merge generations down to
-the last count that still covers Quality. For example, 5,869,650 inputs can
-share a 1,467,413-row PLY. Lite and Quality then branch from that unquantized
+The [packer](../scripts/gaussian_packing.py) computes the shared count from
+the actual rows entering the merge. It reuses complete adaptive merge generations
+down to the last count that still covers Quality. For example, pruning a
+5,869,650-row scene to 4,000,000 permits two full rounds to 1,000,000.
+Lite and Quality then branch from that unquantized
 intermediate. Its `opacity_linear` can exceed one and must survive unchanged.
 The worker publishes Lite as soon as it passes validation. It never builds
 Quality from a quantized Lite file.
 
-If a full halving would go below 1M, both tiers can use the original directly.
+If a full halving would go below 1M, both tiers use the merge input directly.
 If the intermediate is exactly 1M, Quality only needs encoding. Models of at
 most 250k Gaussians yield a single asset. The scratch directory retains the
 original until packing finishes. A shared-stage failure switches to independent

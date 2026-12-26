@@ -1,4 +1,4 @@
-"""Pack Lite first and reuse full adaptive merge generations for Quality."""
+"""Prune once, pack Lite first and reuse full adaptive merge generations for Quality."""
 
 import json
 import subprocess
@@ -18,13 +18,13 @@ def common_count(n, largest):
     return n
 
 
-def check_intermediate(path, expected):
+def check_intermediate(path, expected, opacity="opacity_linear"):
     # Keep the decimator's full-precision linear opacity, including values above 1.
     vertices = PlyData.read(path, mmap="r")["vertex"].data
-    if len(vertices) != expected or "opacity_linear" not in vertices.dtype.names:
-        raise ValueError("Invalid shared PLY count or opacity format")
-    if not np.isfinite(vertices["opacity_linear"]).all():
-        raise ValueError("Non-finite shared opacity")
+    if len(vertices) != expected or opacity not in vertices.dtype.names:
+        raise ValueError("Invalid intermediate PLY count or opacity format")
+    if not np.isfinite(vertices[opacity]).all():
+        raise ValueError("Non-finite intermediate opacity")
 
 
 def encode(work, transform, source, count, name, budget):
@@ -46,7 +46,7 @@ def encode(work, transform, source, count, name, budget):
     return target, meta["count"]
 
 
-def pack_profiles(work, transform, log):
+def pack_profiles(work, transform, log, *, prune=None):
     """Yield verified profiles in publication order. Retry failed shared work independently."""
     start = time.perf_counter()
 
@@ -59,21 +59,39 @@ def pack_profiles(work, transform, log):
     n = PlyData.read(original, mmap="r")["vertex"].count
     if n < 1:
         raise ValueError("Empty reconstruction")
-    checkpoint = common_count(n, max(BUDGETS.values()))
+    largest = max(BUDGETS.values())
     source, count = original, n
     errors = (OSError, subprocess.SubprocessError, PlyParseError, ValueError, KeyError, BadZipFile)
-    if checkpoint < n:
+    if prune is not None and n > largest:
+        pruned = work / "pruned.ply"
+        try:
+            stats = prune(largest)
+            if not isinstance(stats, dict) or stats.get("inputs") != n:
+                raise ValueError("Pruning input count mismatch")
+            kept = stats["kept"]
+            if type(kept) is not int or not largest <= kept <= n:
+                raise ValueError("Invalid pruning budget")
+            check_intermediate(pruned, kept, opacity="opacity")
+        except errors as exc:
+            record("fallback", step="prune", error=str(exc))
+        else:
+            source, count = pruned, kept
+            record("prune", **stats)
+
+    checkpoint = common_count(count, largest)
+    if checkpoint < count:
         common = work / "common.ply"
         try:
-            transform(original, "--decimate-adaptive", str(checkpoint), common)
+            transform(source, "--decimate-adaptive", str(checkpoint), common)
             check_intermediate(common, checkpoint)
         except errors as exc:
             record("fallback", step="shared", error=str(exc))
+            source, count = original, n
         else:
+            record("shared", inputs=count, count=checkpoint, source=source.name)
             source, count = common, checkpoint
-            record("shared", inputs=n, count=count)
     else:
-        record("independent", inputs=n)
+        record("independent", inputs=count, source=source.name)
 
     for name, budget in BUDGETS.items():
         try:

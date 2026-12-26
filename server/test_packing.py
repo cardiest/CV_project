@@ -46,9 +46,69 @@ class PackingTest(unittest.TestCase):
             self.merges.append((source.name, int(count)))
             write_ply(target, int(count))
 
-    def generate(self, n, transform=None):
+    def generate(self, n, transform=None, *, prune=None):
         write_ply(self.work / "canonical.ply", n, "opacity")
-        return packing.pack_profiles(self.work, transform or self.transform, self.log)
+        return packing.pack_profiles(self.work, transform or self.transform, self.log, prune=prune)
+
+    def test_prune_once_then_share_using_actual_count(self):
+        calls = []
+
+        def prune(minimum):
+            calls.append(minimum)
+            write_ply(self.work / "pruned.ply", 40, "opacity")
+            return dict(inputs=57, kept=40, protected=5)
+
+        self.assertEqual([n for _, _, n in self.generate(57, prune=prune)], [3, 10])
+        self.assertEqual(calls, [10])
+        self.assertEqual(self.merges, [("pruned.ply", 10), ("common.ply", 3)])
+        self.assertEqual(self.encodes, ["lite.ply", "common.ply"])
+        self.assertEqual(PlyData.read(self.work / "canonical.ply")["vertex"].count, 57)
+        self.assertIn(b'"protected": 5', self.log.getvalue())
+
+    def test_pruned_exact_quality_without_shared_merge(self):
+        def prune(minimum):
+            write_ply(self.work / "pruned.ply", minimum, "opacity")
+            return dict(inputs=17, kept=minimum)
+
+        self.assertEqual([n for _, _, n in self.generate(17, prune=prune)], [3, 10])
+        self.assertEqual(self.merges, [("pruned.ply", 3)])
+        self.assertEqual(self.encodes, ["lite.ply", "pruned.ply"])
+
+    def test_skip_pruning_when_original_fits_quality(self):
+        def unexpected(_):
+            self.fail("No rows can be removed")
+
+        self.assertEqual([n for _, _, n in self.generate(10, prune=unexpected)], [3, 10])
+        self.assertEqual(self.encodes, ["lite.ply", "canonical.ply"])
+
+    def test_pruner_failure_reuses_original_shared_route(self):
+        def failed(_):
+            write_ply(self.work / "pruned.ply", 40, "opacity")
+            raise subprocess.CalledProcessError(1, "prune")
+
+        self.assertEqual([n for _, _, n in self.generate(57, prune=failed)], [3, 10])
+        self.assertEqual(self.merges[0], ("canonical.ply", 15))
+        self.assertIn(b'"step": "prune"', self.log.getvalue())
+
+    def test_wrong_pruned_count_does_not_reduce_quality(self):
+        def invalid(_):
+            write_ply(self.work / "pruned.ply", 9, "opacity")
+            return dict(inputs=57, kept=40)
+
+        self.assertEqual([n for _, _, n in self.generate(57, prune=invalid)], [3, 10])
+        self.assertEqual(self.merges[0], ("canonical.ply", 15))
+        self.assertIn(b'"step": "prune"', self.log.getvalue())
+
+    def test_pruned_input_requires_finite_logit_opacity(self):
+        path = self.work / "pruned.ply"
+        write_ply(path, 40)
+        with self.assertRaises(ValueError):
+            packing.check_intermediate(path, 40, opacity="opacity")
+        vertices = np.zeros(40, dtype=[("opacity", "f4")])
+        vertices["opacity"][17] = np.nan
+        PlyData([PlyElement.describe(vertices, "vertex")]).write(path)
+        with self.assertRaises(ValueError):
+            packing.check_intermediate(path, 40, opacity="opacity")
 
     def test_real_counts_and_rounding(self):
         for n, expected in [
@@ -121,12 +181,17 @@ class PackingTest(unittest.TestCase):
             elif args[1] == pipeline.HERE / "prepare.py":
                 write_ply(folder / "canonical.ply", 57, "opacity")
                 (folder / "camera.json").write_text("{}")
+            elif args[1] == pipeline.ROOT / "scripts/adaptive_pruning.py":
+                self.assertEqual(args[2:], (folder, "--minimum", "10"))
+                write_ply(folder / "pruned.ply", 49, "opacity")
+                (folder / "pruning.json").write_text(json.dumps(dict(inputs=57, kept=49)))
 
         with (
             patch.object(pipeline, "extract_frames", return_value=47),
             patch.object(pipeline.subprocess, "run", side_effect=run),
         ):
             pipeline.process(self.work, lambda stage, **info: events.append((stage, info)))
+        self.assertEqual(self.merges[0], ("pruned.ply", 13))
         self.assertEqual(events[-2][0], "packing")
         self.assertEqual(events[-2][1]["profiles"][0]["id"], "lite")
         self.assertEqual(events[-1], ("ready", {"warning": "QUALITY_FAILED"}))

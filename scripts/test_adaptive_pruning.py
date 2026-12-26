@@ -40,6 +40,14 @@ class AdaptivePruningTest(unittest.TestCase):
             ids.write_text(json.dumps({"inputs": {"adaptive": [9]}}))
             with self.assertRaises(ValueError):
                 pruning.project(vertices, source, "cpu")
+            # Online FFmpeg numbering is contiguous and independent of pilot manifests.
+            ids.unlink()
+            with self.assertRaises(ValueError):
+                pruning.project(vertices, source, "cpu", folder)
+            (folder / "00007.jpg").rename(folder / "00001.jpg")
+            live = pruning.project(vertices, source, "cpu", folder)
+            for actual, expected in zip(live, (weight, edge, tile)):
+                self.assertTrue(torch.equal(actual, expected))
 
     def test_local_representatives_ties_and_exact_size(self):
         tile = torch.tensor([1, 2, 2, 0, 1, 1, 0, 2])
@@ -104,6 +112,17 @@ class AdaptivePruningTest(unittest.TestCase):
         alpha[2] = torch.nan
         with self.assertRaises(ValueError):
             pruning.probabilities(alpha, weight, edge, tile, 1)
+
+    def test_tile_correction_is_independent_of_accumulation_order(self):
+        generator = torch.Generator().manual_seed(42)
+        alpha = torch.rand(2048, dtype=torch.float64, generator=generator) * 0.2
+        tile = torch.arange(len(alpha)) % 7 + 1
+        keep = torch.arange(len(alpha)) % 2 == 0
+        probs = torch.full_like(alpha, 0.5)
+        expected, _ = pruning.compensate(alpha, probs, keep, tile)
+        order = torch.randperm(len(alpha), generator=generator)
+        actual, _ = pruning.compensate(alpha[order], probs[order], keep[order], tile[order])
+        self.assertTrue(torch.equal(expected, actual[order[keep[order]].argsort()]))
 
     @patch("torch.cuda.is_available", return_value=False)
     def test_resample_output_order_and_no_op(self, _):

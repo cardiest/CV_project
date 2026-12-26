@@ -112,10 +112,15 @@ def process(folder, report):
             run(sys.executable, HERE / "prepare.py", work)
             camera = json.loads((work / "camera.json").read_text(encoding="utf8"))
 
+            def prune(minimum):
+                run(sys.executable, ROOT / "scripts/adaptive_pruning.py", work,
+                    "--minimum", str(minimum))
+                return json.loads((work / "pruning.json").read_text(encoding="utf8"))
+
             def transform(*args):
                 run("node", TRANSFORM, *args)
 
-            for name, target, count in pack_profiles(work, transform, log):
+            for name, target, count in pack_profiles(work, transform, log, prune=prune):
                 url = f"/api/v1/jobs/{folder.name}/assets/{target.name}"
                 with target.open("rb") as model:
                     digest = hashlib.file_digest(model, "sha256").hexdigest()

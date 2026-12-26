@@ -6,7 +6,7 @@
 
 Both methods use the same frozen AnySplat reconstruction, predicted poses and shared SplatTransform 3.13.1 compressor on this RTX 4080 Laptop. The classroom has 47 inputs and 5,869,650 Gaussians. The indoor clip has 54 inputs and 7,080,361 Gaussians. The 45 and 34 evaluation photos are disjoint from their respective input sets. The shared-only packages from the previous study provide a separate reference without pre-pruning.
 
-The previous method samples 4,194,304 rows with projected radius weighting, a systematic draw in original order and inverse-probability opacity compensation. The new method adjusts the count and uses local coverage, input gradients and projected area. Both deliver 250,000 Lite and 1,000,000 Quality Gaussians. The production worker still uses shared merging alone.
+The previous experimental method samples 4,194,304 rows with projected radius weighting, a systematic draw in original order and inverse-probability opacity compensation. The new method adjusts the count and uses local coverage, input gradients and projected area. Both deliver 250,000 Lite and 1,000,000 Quality Gaussians. Following this study the [worker](../server/README.md#adaptive-gaussian-pruning) adopted the new method above the Quality budget with seed 42. The paired speed comparisons below use the previous experimental method as their baseline. The earlier worker used shared merging alone.
 
 ## Results
 
@@ -45,7 +45,7 @@ For the edge control, set E to zero in the new probability computation, hold the
 
 With seed 42 and radius-based allocation, the initial classroom estimate of 3,963,576 left 1,981,788 rows after the common merge. The profiles then repeated similar work. Rounding to 4,000,000 reduced total time from 54.54 to 46.24 seconds. At 4,194,304 the protected radius variant took 52.35 seconds and scored 20.347 dB on Quality, below the previous 20.401 dB. Keeping the aligned budget and switching from radius to area brought classroom Quality from 20.391 to 20.430 dB. Indoors the same change at 4,194,304 brought Quality from 20.460 to 20.496 dB.
 
-These two clips informed the choice of area weighting and budget rounding. No held-out photos enter the pruning function, but these are development results. Two paired runs give limited timing evidence. Validate on new trajectories before considering a service default change. The next useful test is depth-aware grouping where foreground and background share an image tile, with particular attention to the indoor 4.820-second regression.
+These two clips informed the choice of area weighting and budget rounding. No held-out photos enter the pruning function, but these are development results. Two paired runs give limited timing evidence. Validate on new trajectories. The next useful test is depth-aware grouping where foreground and background share an image tile, with particular attention to the indoor 4.820-second regression.
 
 ## How the budget and protection work
 
@@ -63,6 +63,19 @@ The clock starts at the canonical PLY and includes prefilter imports, projection
 
 - Edge MAE averages absolute RGB errors where the held-out photograph's grayscale Sobel magnitude reaches its 90th percentile. The edge mask is independent of the rendered output.
 - Tile P95 first averages absolute RGB errors within each non-overlapping 16×16 image tile, then takes the 95th percentile per view and averages across views. This measures difficult regions beyond the edge mask.
+
+## Worker integration check
+
+The [worker measurements](adaptive-pruning-worker.json) come from fresh uploads through the local FastAPI test client, with the actual selector, GPU inference, pruning subprocess and compressor. Each clip ran once with the final implementation. These timings are separate from the frozen paired study. Prune, Lite and Both are cumulative seconds starting at the canonical PLY. Ready is the elapsed job time reported by the API, including frame selection and inference.
+
+| Clip | Views | Pruned count | Shared count | Prune (s) | Lite (s) | Both (s) | Ready (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Classroom | 47 | 4,000,000 | 1,000,000 | 6.13 | 44.13 | 46.12 | 91.52 |
+| Indoor | 54 | 4,194,304 | 1,048,576 | 3.34 | 42.02 | 46.13 | 101.67 |
+
+The integration uses an explicit gradient magnitude calculation and fixed-point tile accumulation to stabilize replay. For each upload the offline sampler on the same canonical PLY, poses and ordered photos reproduced the worker's pruned PLY byte for byte. This check fixes the reconstruction, since repeating GPU inference can change individual Gaussians.
+
+Both jobs exposed Lite at revision 1, then added Quality at revision 2 without changing the initial camera or Lite digest. Both SOGs per job matched the published sizes and digests, decoded to the expected counts and contained only finite values. The original uploads remained private and the worker removed its scratch directories.
 
 ## Reproduction
 

@@ -1,6 +1,8 @@
-"""Offline pre-merge thinning using only reconstruction cameras and their input photos."""
+"""Pre-merge thinning using only reconstruction cameras and their input photos."""
 
+import argparse
 import json
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -28,23 +30,37 @@ def edge_map(path):
     gray = cv2.GaussianBlur(gray, (5, 5), 1)
     dx = cv2.Sobel(gray, cv2.CV_32F, 1, 0)
     dy = cv2.Sobel(gray, cv2.CV_32F, 0, 1)
-    gradient = cv2.magnitude(dx, dy)
+    # OpenCV's optimized magnitude can round differently with buffer alignment.
+    # Even a one-ULP change can shift a systematic sample across a boundary.
+    gradient = np.sqrt(dx * dx + dy * dy)
     # Allow one pixel of registration error. Ignore weak sensor noise.
     return np.clip((cv2.dilate(gradient, np.ones((3, 3), np.uint8)) - 0.08) / 0.52, 0, 1)
 
 
-def project(vertices, source, device):
+def project(vertices, source, device, frames=None):
     """Assign each center to its highest-resolution in-frame camera and a 4x4 tile."""
     poses = torch.load(source / "classroom_poses.pt", map_location="cpu", weights_only=True)
     cameras = poses["extrinsic"][0].numpy()
     intrinsics = poses["intrinsic"][0].numpy()
-    images = sorted((source / "inputs").glob("*.jpg"))
-    manifest = json.loads((source.parent / "inputs.json").read_text(encoding="utf8"))
-    ids = manifest["inputs"][source.name]
+    if frames is None:
+        # Frozen pilots retain the source frame numbers from their split.
+        frames = source / "inputs"
+        manifest = json.loads((source.parent / "inputs.json").read_text(encoding="utf8"))
+        ids = manifest["inputs"][source.name]
+    else:
+        # The worker feeds all selected JPEGs to inference in FFmpeg output order.
+        ids = range(1, len(cameras) + 1)
+    images = sorted(frames.glob("*.jpg"))
     if not cameras.size or len(cameras) != len(intrinsics) or len(images) != len(cameras):
         raise ValueError("Expected one input image per camera")
-    if [int(p.stem) for p in images] != ids:
+    if images != [frames / f"{i:05d}.jpg" for i in ids]:
         raise ValueError("Image order differs from reconstruction inputs")
+    if (
+        not np.isfinite(cameras).all()
+        or not np.isfinite(intrinsics).all()
+        or (intrinsics[:, (0, 1), (0, 1)] <= 0).any()
+    ):
+        raise ValueError("Invalid projection camera")
 
     def field(name):
         return torch.from_numpy(np.ascontiguousarray(vertices[name])).to(device)
@@ -167,7 +183,11 @@ def compensate(alpha, probs, keep, tile):
     index = tile[keep].long()
 
     def sums(values, ids=index):
-        return values.new_zeros(groups).scatter_add_(0, ids, values)
+        # Fixed point makes the result independent of CUDA atomic addition order.
+        # Each term is in [0, 1]. Even 80 * 448**2 unit terms fit in int64.
+        scale = 1 << 36
+        units = (values * scale).round().long()
+        return units.new_zeros(groups).scatter_add_(0, ids, units).double() / scale
 
     target = sums(alpha, tile.long())
     diff = target - sums(adjusted)
@@ -186,13 +206,13 @@ def compensate(alpha, probs, keep, tile):
     )
 
 
-def resample(source, destination, budget, seed, minimum, *, area=True):
+def resample(source, destination, budget, seed, minimum, *, area=True, frames=None):
     """Write the prefiltered canonical PLY. The final SOG counts stay unchanged."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     data = PlyData.read(source / "canonical.ply")
     vertices = data["vertex"].data
     alpha = torch.from_numpy(vertices["opacity"].copy()).to(device, torch.float64).sigmoid()
-    weight, edge, tile, pixel = project(vertices, source, device)
+    weight, edge, tile, pixel = project(vertices, source, device, frames)
     probs, info = probabilities(alpha, weight, edge, tile, minimum, budget, area=area)
     keep = select(probs, tile, pixel, seed)
     if int(keep.sum()) != info["kept"]:
@@ -217,3 +237,25 @@ def resample(source, destination, budget, seed, minimum, *, area=True):
         edge_kept=int((strong & keep).sum()),
         offscreen=int((tile == 0).sum()),
     )
+
+
+def main():
+    """Run in a short-lived worker subprocess to release CUDA memory before merging."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("work", type=Path)
+    parser.add_argument("--minimum", type=int, required=True)
+    args = parser.parse_args()
+    work = args.work
+    stats = resample(
+        work,
+        work / "pruned.ply",
+        budget=None,
+        seed=42,
+        minimum=args.minimum,
+        frames=work / "frames",
+    )
+    (work / "pruning.json").write_text(json.dumps(stats, allow_nan=False), encoding="utf8")
+
+
+if __name__ == "__main__":
+    main()

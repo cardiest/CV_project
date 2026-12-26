@@ -244,7 +244,7 @@ The [integration and resampling study](../results/shared-packing.md) verified th
 
 ### Adaptive pre-merge budget and local protection
 
-The [offline extension](../scripts/adaptive_pruning.py) assigns centers to the highest-resolution sampled input view, protects one representative per nonempty 4×4 tile and favors strong image gradients. Estimated demand uses opacity and projected radius. Sampling uses approximate projected area at that budget, followed by bounded tile-wise opacity correction. Rounding up near a complete merge generation lets both profiles reuse more work. Lite and Quality stay at 250,000 and 1,000,000 rows. See the [paired study](../results/adaptive-pruning.md) and [per-view results](../results/adaptive-pruning.json) for timing, edge errors and limitations.
+The [worker](../server/README.md#adaptive-gaussian-pruning) now runs [adaptive pruning](../scripts/adaptive_pruning.py) by default above the Quality budget. It assigns centers to the highest-resolution sampled input view, protects one representative per nonempty 4×4 tile and favors strong image gradients. Estimated demand uses opacity and projected radius. Sampling uses approximate projected area at that budget, followed by bounded tile-wise opacity correction. Rounding up near a complete merge generation lets both profiles reuse more work. Lite and Quality stay at 250,000 and 1,000,000 rows. See the [paired study](../results/adaptive-pruning.md) and [per-view results](../results/adaptive-pruning.json) for timing, edge errors and limitations.
 
 ### G4 pilot algorithm
 

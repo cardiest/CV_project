@@ -121,7 +121,9 @@ FRAMES_DIR="$JOB/frames" envs/anysplat/bin/python scripts/run_infer.py \
 
 ### 4.1 From PLY to SOG
 
-The server uses [SplatTransform](https://developer.playcanvas.com/user-manual/splat-transform/) to generate SOG v3. After a single AnySplat pass the [packer](../scripts/gaussian_packing.py) shares complete adaptive merge generations down to the last halving that still covers the Quality budget. Each tier then uses the same unquantized intermediate. If no round can be shared, use the canonical PLY. Publish Lite first. A failed shared branch retries from the canonical PLY. The phone loads one profile at a time.
+After one AnySplat pass the server derives the viewer camera from the full model. Above the Quality budget it runs [adaptive Gaussian pruning](../scripts/adaptive_pruning.py) on the canonical PLY using the ordered input images and predicted cameras. A failed pruning step falls back to the canonical PLY.
+
+The [packer](../scripts/gaussian_packing.py) uses [SplatTransform](https://developer.playcanvas.com/user-manual/splat-transform/) to generate SOG v3. Starting from the validated input count, it shares complete merge generations through the last halving that still covers Quality. Both tiers use the same unquantized intermediate or the merge input if no round can be shared. Lite is published first. A failed shared branch retries from the original canonical PLY. The phone loads one profile at a time.
 
 | Profile | Target Gaussians | Local sample bytes | Use |
 | --- | ---: | ---: | --- |
@@ -136,13 +138,12 @@ These values come from an independent local run in `outputs/local-31/` with a 27
 3. Validate decoding, actual counts and byte sizes for each profile. Publish immutable assets, atomically replace the manifest and then update the SQLite revision and state. Revision 1 lists only the light asset and revision 2 adds the detailed asset. Keep unverified files private.
 
 ```bash
-# Example for the 5,869,650-row classroom reconstruction only.
-splat-transform canonical.ply --decimate-adaptive 1467413 common.ply
+# Example after pruning the classroom to 4,000,000 rows.
+splat-transform pruned.ply --decimate-adaptive 1000000 common.ply
 splat-transform common.ply --decimate-adaptive 250000 lite.ply
 splat-transform --gpu cpu --sog-version 3 lite.ply lite.sog
-# Validate and publish Lite before starting the Quality branch.
-splat-transform common.ply --decimate-adaptive 1000000 quality.ply
-splat-transform --gpu cpu --sog-version 3 quality.ply quality.sog
+# After publishing Lite, encode the exact 1M intermediate directly.
+splat-transform --gpu cpu --sog-version 3 common.ply quality.sog
 ```
 
 ### 4.2 Camera coordinates and initial view

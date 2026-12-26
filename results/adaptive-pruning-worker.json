@@ -1,0 +1,106 @@
+{
+  "indoor": {
+    "views": 54,
+    "stages": [
+      {
+        "stage": "prune",
+        "elapsed_s": 3.336,
+        "inputs": 7080361,
+        "seed": 42,
+        "device": "cuda",
+        "area": true,
+        "demand": 4861869,
+        "protected": 86092,
+        "kept": 4194304,
+        "relative_tile_error_before": 0.015377873135544024,
+        "relative_tile_error_after": 2.8028591961701947e-05,
+        "original_alpha_sum": 1179690.5726080625,
+        "retained_alpha_sum": 1179660.8737854564,
+        "edge_inputs": 1053054,
+        "edge_kept": 709701,
+        "offscreen": 365746
+      },
+      {
+        "stage": "shared",
+        "elapsed_s": 35.292,
+        "inputs": 4194304,
+        "count": 1048576,
+        "source": "pruned.ply"
+      },
+      {
+        "stage": "lite",
+        "elapsed_s": 42.017,
+        "count": 250000,
+        "source": "common.ply"
+      },
+      {
+        "stage": "quality",
+        "elapsed_s": 46.134,
+        "count": 1000000,
+        "source": "common.ply"
+      }
+    ],
+    "first_ms": 97691,
+    "ready_ms": 101672,
+    "bytes": {
+      "lite": 3092779,
+      "quality": 11933981
+    },
+    "offline_match": true,
+    "pruned_sha256": "9c6af2b70819b616d45ec654d647a8500ac3598b4b51e21e04306ee43132dfbf",
+    "canonical_sha256": "b95126aefad9d139e297570af803c56d2c6fe8f15675ea078d704bcd4c54434b",
+    "decoded_finite": true
+  },
+  "classroom": {
+    "views": 47,
+    "stages": [
+      {
+        "stage": "prune",
+        "elapsed_s": 6.131,
+        "inputs": 5869650,
+        "seed": 42,
+        "device": "cuda",
+        "area": true,
+        "demand": 3963576,
+        "protected": 86196,
+        "kept": 4000000,
+        "relative_tile_error_before": 0.007694686173941525,
+        "relative_tile_error_after": 8.773725419093185e-06,
+        "original_alpha_sum": 1138408.8549861729,
+        "retained_alpha_sum": 1138399.3005935568,
+        "edge_inputs": 971701,
+        "edge_kept": 625001,
+        "offscreen": 116558
+      },
+      {
+        "stage": "shared",
+        "elapsed_s": 38.293,
+        "inputs": 4000000,
+        "count": 1000000,
+        "source": "pruned.ply"
+      },
+      {
+        "stage": "lite",
+        "elapsed_s": 44.126,
+        "count": 250000,
+        "source": "common.ply"
+      },
+      {
+        "stage": "quality",
+        "elapsed_s": 46.122,
+        "count": 1000000,
+        "source": "common.ply"
+      }
+    ],
+    "first_ms": 89546,
+    "ready_ms": 91516,
+    "bytes": {
+      "lite": 3080942,
+      "quality": 11775403
+    },
+    "offline_match": true,
+    "pruned_sha256": "323def3949305d0e7358682e09714aba758a9ddc4e0e1d31d4973915828e0c0b",
+    "canonical_sha256": "4063f0f332cd0072b6a5e1272eac6e6db416c4ec9eafc7fed47c5111622a4f92",
+    "decoded_finite": true
+  }
+}
