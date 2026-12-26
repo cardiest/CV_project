@@ -2,9 +2,9 @@
 
 [System architecture](ARCHITECTURE.md) · [Chinese engineering notes](EXPERIMENT_DESIGN.zh-CN.md) · [Model credits](../THIRD_PARTY_NOTICES.md)
 
-**Main experiment.** Let the video determine both the number and the timing of the selected frames within the device's measured capacity. Keep 31 views as a control for the classroom clip. Evaluate the final scene on a phone, including the time spent preparing the mobile models.
+**Cap the local experiment at 80 inputs per pass.** Estimate the count from the video, then place the frames. Keep 31 as the worker baseline and fixed 48 as a control for adaptive counts. Judge the final result by mobile time to first interaction and image quality.
 
-**Pilot decision.** Start the next classroom tests around 48 adaptive views. The [frame-count sweep](../results/frame-sweep.md) compares renders with 45 held-out video frames. The selector improved average fidelity at 48 views but lost to uniform selection at 31. Independent cameras and more scenes are still needed. Pruning before merging shortened one merge run and reduced average image fidelity at the final Lite budget. Keep the existing merge as the comparison baseline.
+**Pilot decision.** The [placement pilot](../results/selection-pilot.md) selected 47 inputs using motion, then balanced time and motion in the placement score. It came close to fixed 48 with the same placement rule. Retain simple stratified quality sampling as another comparator. More scenes and independently captured views are needed. For Gaussians, measure the time savings and quality loss of pruning separately against the existing merge.
 
 ## 1. What each experiment measures
 
@@ -15,7 +15,7 @@
 
 The pilot used a 15.61 s Redmi K70 Pro classroom clip. Study G uses the uniform K0 reconstruction with **4,071,524 Gaussians** in a 276,864,049-byte PLY. The K4 capacity probe below uses different frames. The [historical benchmark](../results/metrics.json) contains 4,062,946 Gaussians from another run. Keep these records separate.
 
-Both studies reuse frozen AnySplat and VGGT weights. All pilot changes ran offline. This document records their settings and results. The proposed modules and experiment switches below are still pending.
+Both studies keep the AnySplat and VGGT weights frozen. The placement experiments ran offline. The worker defaults remain unchanged.
 
 ## 2. K · Adaptive keyframe selection
 
@@ -32,10 +32,13 @@ The [worker](../server/pipeline.py) extracts at 2 fps, up to 120 images. [Infere
 | K2 | K1 plus tracking score A | Planned |
 | K3 | K2 plus grid coverage and motion score B | Planned |
 | K4 | K3 plus residual motion after homography fitting, fixed count | Pilot below |
-| K5 | Choose a count per clip using K4 paths and measured resource limits | Proposed policy |
-| K6 | Sample uniformly from the candidate pool at exactly the count chosen by K5 | Planned control |
+| K5a / K5b | Original weak-pair threshold / count from adjacent motion | Selected 33 / 47 views |
+| K6 | Uniform over the same pool at the matched count | Measured |
+| K7 | Best quality in each time bin | Measured at 48 |
+| K8 | Allocate positions by cumulative activity | Measured at 48 |
+| K9 | Add a time and motion spacing penalty to K4 | Measured at 33, 39, 46, 47, 48, 80 |
 
-Use the same candidate pool, endpoint constraints and dynamic program for K1–K4 at 31 views. Disable unused terms without rescaling the others. Compare K0 with K4 to isolate placement at 31 views, K4 with K5 to vary the count under the same scoring rule, and K5 with K6 to isolate placement at the chosen count.
+Use the same candidate pool, endpoint constraints and dynamic program for K1–K4 ablations. Disable unused terms without rescaling the others. K5 controls the count independently of placement. K0 keeps the original 2 fps reference.
 
 ### Candidate features and score
 
@@ -75,18 +78,63 @@ K4    2  7 11 14 17 20 24 27 32 37 40 44 47 50 53 56 59 62 64 66 68 70 72 74 76 
 
 A weak pair has `o < 0.35` **or** `n < 30`. Around 12 s, K0 tracked 8 points from 11.75 to 12.25 s. K4 tracked 100 from 11.75 to 12.08 s. The shorter interval helps here. The selector explicitly rewards tracking, so these diagnostics alone cannot establish a reconstruction gain.
 
-### K5 · Choose the number of views per clip
+### K5 · Choose the count before placing frames
 
-For each clip, reuse the candidate features and compute K4 paths at several feasible counts. The proposed worker would run AnySplat once on the selected path. Do not compare raw cumulative scores across counts. Longer paths can collect more positive terms.
+**Cap one 448 × 448 forward pass at 80 views on this laptop for latency.** In the [historical stress test](../results/frame-sweep.md), shared GPU memory rose from a 0.080 GiB baseline at 39 views to 0.205 GiB at 40 and 8.143 GiB at 80. Inference jumped from 35.2 s at 80 to 189.6 s at 88. The new study stops at 80 and retains the historical rows for reference. Reduce the cap under load.
 
-**Integration details.** At 6 fps the existing 120-image limit would cut off a long clip after 20 seconds. Score low-resolution frames across the entire video, preserve the timestamp mapping and decode only the chosen frames at full resolution. Pass the selected count to `--frames` or omit it so the old default cannot discard selected views. The local Windows helper `tools/run_local.ps1` also limits its argument to 31. The capacity probe called the model directly.
+**Keep the candidate pool separate from the model input.** Analyze the entire clip at 6 fps with original IDs and presentation times. The 15.61 s clip yields 94 candidates and a 60 s clip about 360. The worker's existing 120-image cutoff would lose everything after 20 s. For N candidates, set `C = min(N, 80, current resource allowance)` and reject fewer than two usable frames. Export only the final K original-resolution images in time order. Run AnySplat once without resampling down to 31.
 
-1. **Check capacity.** Profile peak allocated and reserved GPU memory, total device use and time to the first interactive Lite view by hardware, resolution and frame count. Limit the candidate counts to those with measured headroom for current GPU load, export and packing. Keep any operator ceiling explicit. Start from the last stable profile on an untested device.
-2. **Cover the clip.** For N candidates and a requested count K ≥ 2, allow an index gap of at least `max(6, ceil((N-1)/(K-1)))`. Extend the pair cache as needed. For short clips, cap K at N and retain the worker's insufficient-frame check.
-3. **Select a path.** As a starting rule, choose the smallest feasible K with at most 5% weak pairs and at most 10% redundant pairs. Flag a non-weak pair as redundant if `d < 8` and `r < 0.5` at 320 px. Tune these thresholds on development clips and freeze them before testing. Avoid treating pure rotation as evidence of 3D coverage.
-4. **Handle failures.** If no path passes, minimize the weak-pair fraction, then redundancy, then K. Use uniform sampling when tracking is unreliable throughout. On GPU exhaustion, release the failed worker process and retry once with a smaller verified count. Log the requested and actual counts, selected timestamps and fallback reason.
+#### Count policies
 
-On the classroom clip, scanning K = 16 through 48 on the CPU with the pilot's six-step gap gave 2 weak pairs out of 31 at K = 32 and 1 out of 32 at K = 33. The proposed rule first passes at **33 views** if capacity permits. This is a worked example on the development clip. Compare it with 36 and 40 views on independent imagery before deciding how much additional coverage is useful.
+- **K5a, original control.** Pick the smallest feasible K4 path with at most 5% weak pairs and 10% redundant pairs. A redundant pair is non-weak with `d < 8` and `r < 0.5`. The classroom pilot had 2/31 weak pairs at 32 views and 1/32 at 33. The rule first passed at 33. This measures tracking continuity and gives no guarantee of fidelity.
+- **K5b, estimate demand from motion.** Use consecutive candidates at 320 × 320. Allow at least one interval per second and roughly one interval per 40 pixels of reliable motion. Clip displacement at 64 pixels per pair to limit outliers. Assign two intervals per second where tracking fails. The selector sees no evaluation images and needs no trial reconstructions.
+
+~~~text
+w(i) = max(1/6, min(d(i,i+1), 64) / 40)    for a reliable adjacent pair
+w(i) = 2/6                                  for a weak adjacent pair
+K    = min(C, max(2, 1 + ceil(sum(w))))
+~~~
+
+All 93 adjacent classroom pairs passed the tracking checks. Their weights sum to 45.0014, so K5b selects **47 views**. This is close to a rounding boundary. Check 46 and 48 as well. The 40 px target is a pilot setting. Using 36 or 44 px would give 51 or 42 views respectively. Rotations, moving objects and shake can all create flow without new 3D coverage.
+
+#### Placement policies
+
+Hold K fixed to isolate placement. K0 keeps the original worker's 2 fps phase. Other uniform controls round `linspace(0,N-1,K)` and include both endpoints.
+
+| Policy | How it allocates inputs | Trade-off |
+| --- | --- | --- |
+| K6 · U uniform | Cover the timeline evenly, also useful if tracking fails | Can oversample pauses and miss fast turns |
+| K7 · Q stratified quality | Split the sequence into K nearly equal contiguous bins. Choose the first maximum of Q in each | Cheap sharpness and exposure checks cannot ensure cross-bin matches |
+| K8 · M motion | Pick K evenly spaced targets on cumulative activity. Use the nearest feasible candidate and reserve enough later frames | Only uses adjacent pairs. Can overemphasize fast rotations or moving objects |
+| K4 · A adaptive | Optimize quality, tracking, grid coverage and parallax proxy by dynamic programming | Can concentrate on high-scoring regions |
+| K9 · H hybrid | Penalize gaps in a blend of elapsed time and motion to protect slower regions | Requires multi-pair scoring. Compare with inexpensive U and Q |
+
+With `T(j)=j/(N-1)` and `S(j)` the fraction of total activity accumulated before candidate j, use the following transition in K4.
+
+~~~text
+P(j)     = 0.5 T(j) + 0.5 S(j)
+E_H(i,j) = E(i,j) - 0.35 ((K-1)(P(j)-P(i)) - 1)^2
+~~~
+
+Keep the K4 frame term, endpoint rules and backtracking. Compare A and H at equal K to isolate the spacing penalty. Compare A33 and A47 to isolate the count policy under the same placement rule. Avoid ranking raw cumulative scores across counts.
+
+**Fallbacks for integration.** If more than half the adjacent pairs are weak, use uniform sampling at `min(C, max(2, round(2N/6)))` views. On longer clips or smaller budgets extend the maximum index gap to at least `max(6, ceil((N-1)/(K-1)))` and cache the required pairs. If no path reaches the end, fall back to uniform sampling at the same count. After a real GPU allocation failure, release the failed process and retry once at a lower verified count if available. Log the cap, actual count, timestamps and fallback reason. The offline script is limited to the classroom split. Long clips and service recovery remain future work.
+
+#### Classroom placement pilot
+
+The [pilot report](../results/selection-pilot.md) reuses 45 held-out photographs from the same clip. Rendering interpolates the predicted camera path for each reconstruction, so errors include pose estimation. These rows hold the budget at 48 views.
+
+| Method | First 10 s / rest | Mean PSNR ↑ | Mean SSIM ↑ | P10 PSNR ↑ |
+| --- | ---: | ---: | ---: | ---: |
+| U48 uniform | 31 / 17 | 20.659 | 0.7727 | 17.18 |
+| Q48 stratified quality | 30 / 18 | 20.866 | 0.7806 | 17.82 |
+| M48 motion | 26 / 22 | 20.610 | 0.7734 | 17.84 |
+| A48 adaptive | 26 / 22 | 20.868 | 0.7809 | 18.05 |
+| H48 hybrid | 28 / 20 | 20.927 | 0.7827 | 18.08 |
+
+H48 allocated two more slots to the first 10 s than A48. The longest input gap fell from 0.67 to 0.50 s. Mean PSNR rose by about 0.11 dB in the first segment and fell by about 0.04 dB in the last. Q48 came close to A48 on the means and is a low-cost alternative. M48 and A48 have the same split yet differ in quality, so the exact frame choices also matter.
+
+**Prioritize K5b + H in the next study.** All 47 automatic H47 inputs also occur in H48. Their means differ by only 0.004 dB. H80 took 38.56 s and scored 0.152 dB below H47. Keep fixed H48 and Q48 to test whether adapting the count adds value across clips. Include 39 for a smaller memory footprint and reserve 80 for high demand when resources allow.
 
 ### Capacity probe with actual AnySplat inference
 
@@ -175,12 +223,12 @@ Test the unweighted baseline first, then visibility weighting, then edge protect
 ## 4. Next experiments and integration
 
 1. **Capture and split.** Include a structured classroom, a low-texture corridor and a tabletop object. Reserve real test photos before selecting frames or tuning parameters. Use one independent camera calibration and register each reconstruction to the same evaluation poses using shared anchors. Report registration failures and exclude unaligned image pairs from pixel metrics.
-2. **Run K first.** Reconstruct K0–K6 independently with the same weights. Compare uncompressed renders and then a fixed G3 profile against the real test views. Report PSNR, SSIM, LPIPS, scene coverage, success rate, selection and inference time, and peak GPU memory. Sweep 8/16/24/31/33/36/40 views where feasible. Extend to 48 or more only after measuring available memory.
+2. **Run K first.** Freeze the 40 px target and hybrid weights. For each clip compare U, A and H at the counts selected by K5a and K5b. Keep K0, fixed Q48 and H48. Apply C to all fixed controls too. Profile 39, 64 and 80 for resources. Compare uncompressed renders, then a fixed G3 profile. Record per-scene PSNR, SSIM, LPIPS, P10 PSNR, coverage, success rate, stage times and memory. Aggregate by scene to avoid treating correlated frames as independent scenes.
 3. **Run G separately.** Freeze a single reconstruction per scene. Compare G0–G5, including the unpruned encoding control. Save per-view scores, worst views and matched crops of windows, text and desk edges. Repeat cold and warm timings at least three times each and report medians with individual observations.
 4. **Check the phone.** On a Redmi K70 Pro, record browser, network, canvas resolution and thermal conditions. Measure upload confirmation to first interaction, download, switching, active FPS and P95 frame time on the same 30 s path. Check offline interaction and record failures or WebGL context loss. Phone measurements are pending.
 5. **Integrate only after comparison.** Proposed `server/keyframes.py` would supply ordered frames before inference without resampling. Proposed `server/pruning.py` would receive the raw PLY and poses before canonicalization. Keep the original camera framing and both independent profile budgets. Proposed `FRAME_STRATEGY` and `PRUNE_STRATEGY` switches would default to K0 and G3. Enable alternatives only when repeated tests show the intended benefit at acceptable quality and latency.
 
-For each run, retain scene and run IDs, Git revision, local patches, software and hardware versions, seeds, settings, frame timestamps, camera splits, stage timings, artifact sizes, per-view metrics and failures. Store large files under ignored `outputs/` and publish only reviewed, anonymized summaries under `results/`. The pilot scripts and temporary comparison assets were exploratory and are absent from the repository.
+For each run, retain scene and run IDs, Git revision, local patches, software and hardware versions, seeds, settings, frame timestamps, camera splits, stage timings, artifact sizes, per-view metrics and failures. Store large files under ignored `outputs/` and publish only reviewed, anonymized summaries under `results/`. The [selection pilot](../scripts/selection_pilot.py) and [replay script](../scripts/replay_frame_sweep.py) are tracked.
 
 ## 5. Pilot provenance and references
 

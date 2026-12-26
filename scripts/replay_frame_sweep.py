@@ -144,6 +144,13 @@ def run_variant(model, tag, indices, frame, timestamps, tests, references, dest)
 
 def main():
     data = json.loads(MANIFEST.read_text(encoding="utf8"))
+    pilot = json.loads(MANIFEST.with_name("selection-pilot.json").read_text(encoding="utf8"))
+    if pilot["video_sha256"] != data["video_sha256"]:
+        raise ValueError("Frame sweep and placement pilot use different source videos.")
+    for tag, selection in pilot["variants"].items():
+        if tag in data["variants"] or not 2 <= len(selection["input"]) <= pilot["max_views"]:
+            raise ValueError(f"Invalid placement pilot entry for {tag}")
+        data["variants"][tag] = selection
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", type=Path)
     parser.add_argument("variants", nargs="+", choices=list(data["variants"]))
