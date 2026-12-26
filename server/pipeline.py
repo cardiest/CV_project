@@ -7,13 +7,13 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile
 
 import cv2
 import imageio_ffmpeg
 import numpy as np
 
 from scripts.frame_selection import CANDIDATE_FILTER, FPS, MAX_VIEWS, SIZE, adaptive_frames
+from scripts.gaussian_packing import pack_profiles
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -111,23 +111,15 @@ def process(folder, report):
             report(phase)
             run(sys.executable, HERE / "prepare.py", work)
             camera = json.loads((work / "camera.json").read_text(encoding="utf8"))
-            cli = ["node", TRANSFORM]
-            for name, budget in (("lite", 250000), ("quality", 1000000)):
-                # Multi-block adaptive decimation requires WebGPU. The subsequent
-                # SOG encode can run on the CPU and release the GPU sooner.
-                run(*cli, "canonical.ply", "--decimate-adaptive", str(budget), name + ".ply")
-                target = work / (name + ".sog")
-                run(*cli, "--gpu", "cpu", "--sog-version", "3", name + ".ply", target)
-                with ZipFile(target) as archive:
-                    meta = json.loads(archive.read("meta.json"))
-                    if archive.testzip() or meta["version"] != 3 or not 0 < meta["count"] <= budget:
-                        raise ValueError("Invalid SOG")
-                if profiles and profiles[0]["count"] >= meta["count"]:
-                    break
+
+            def transform(*args):
+                run("node", TRANSFORM, *args)
+
+            for name, target, count in pack_profiles(work, transform, log):
                 url = f"/api/v1/jobs/{folder.name}/assets/{target.name}"
                 with target.open("rb") as model:
                     digest = hashlib.file_digest(model, "sha256").hexdigest()
-                profile = dict(id=name, url=url, count=meta["count"], bytes=target.stat().st_size,
+                profile = dict(id=name, url=url, count=count, bytes=target.stat().st_size,
                                sha256=digest)
                 target.replace(folder / target.name)
                 profiles.append(profile)

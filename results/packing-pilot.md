@@ -4,9 +4,9 @@
 
 **Share the adaptive merge work before the profiles diverge.** On these two reconstructions this saved about 45% of combined packing time. All four resulting PLYs matched the original files byte for byte. All four SOG archives had identical uncompressed entries, including metadata and textures. ZIP timestamps can change the outer SHA-256. The main saving comes after Lite is available.
 
-## Where the worker spends time
+## Where the original worker spent time
 
-The [worker](../server/pipeline.py) calls [prepare.py](../server/prepare.py) once to check finite values, convert linear opacity to logits, fix quaternion order and choose the initial camera. It then runs two independent adaptive decimations on the canonical PLY. For each tier it encodes SOG v3 on the CPU, verifies the archive and publishes a digest. Lite becomes usable before Quality.
+The [worker](../server/pipeline.py) calls [prepare.py](../server/prepare.py) once to check finite values, convert linear opacity to logits, fix quaternion order and choose the initial camera. At the time of this comparison it ran two independent adaptive decimations on the canonical PLY. The [current packer](../scripts/gaussian_packing.py) now shares the common generations by default. For each tier it encodes SOG v3 on the CPU, verifies the archive and publishes a digest. Lite becomes usable before Quality.
 
 | Recent local API job | Gaussians | Lite merge | Lite encode | Quality merge | Quality encode | Combined |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -72,7 +72,7 @@ Decode all 12 experimental SOGs. Compare the resulting renders at the original i
 
 **Why the aggressive prefilter fails here.** Small 3D volume can give a thin surface a low rank even at high opacity. Prune removed 29,217 classroom and 307,717 indoor Gaussians with linear opacity above 0.1. At 8.822 s indoors, the shelf rails and the surface behind them turn black in places. Many faint contributions can also accumulate. At the conservative end, a simple opacity cutoff below 1/255 would discard only 0.87% and 1.02% of the two inputs. These counts alone give no assurance that subsequent merges preserve the image.
 
-**Recommendation.** Test Shared first in a staging worker. Keep Lite-first publication, retain the original PLY for recovery, and test a broader range of counts and scenes before rollout. Uniform is a possible latency experiment when small losses are acceptable. The observed losses rule out this specific G2 cutoff for the current goal. A follow-up pruning study should protect thin surfaces using projected footprint and multi-view visibility, include the cost of computing those signals and compare final decoded outputs against Shared. Two video trajectories do not establish a universal quality guarantee.
+**Rollout.** Shared was subsequently tested through the local API and integrated into the worker. Keep Lite-first publication, retain the original PLY for recovery, and test a broader range of counts and scenes before rollout. Uniform is a possible latency experiment when small losses are acceptable. The observed losses rule out this specific G2 cutoff for the current goal. A follow-up pruning study should protect thin surfaces using projected footprint and multi-view visibility, include the cost of computing those signals and compare final decoded outputs against Shared. Two video trajectories do not establish a universal quality guarantee.
 
 ## Reproduction
 
@@ -86,4 +86,4 @@ $clip = (Get-ChildItem assets -Filter '*_raw.mp4' | Select-Object -First 1).Full
 & $python scripts/packing_pilot.py $source --out outputs/packing-repeat --evaluate $clip
 ~~~
 
-Repeat with the indoor group and the upload matching its SHA-256. The script writes CLI logs, process wall times, checksums, per-view scores and previews outside version control. The original experiment reused the recorded Base logs. To run only the three alternatives, append `--methods shared uniform prune` to both commands. No route changes the public worker.
+Repeat with the indoor group and the upload matching its SHA-256. The script writes CLI logs, process wall times, checksums, per-view scores and previews outside version control. The original experiment reused the recorded Base logs. To run only the three alternatives, append `--methods shared uniform prune` to both commands. Running this experiment does not modify the service.

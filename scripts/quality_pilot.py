@@ -19,11 +19,11 @@ from plyfile import PlyData
 
 from replay_frame_sweep import ROOT, decode, interpolate, load_split, render, save_image
 from frame_selection import adaptive_frames
+from gaussian_packing import BUDGETS
 from selection_pilot import candidates
 
 SERVER = ROOT / "server"
 CLI = SERVER / "node_modules/@playcanvas/splat-transform/bin/cli.mjs"
-BUDGETS = {"lite": 250_000, "quality": 1_000_000}
 GROUPS = ("baseline", "adaptive", "uniform")
 
 

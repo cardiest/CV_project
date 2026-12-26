@@ -1,0 +1,135 @@
+"""Test shared decimation, validation and incremental publication without a GPU."""
+
+import io
+import json
+import subprocess
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import numpy as np
+from plyfile import PlyData, PlyElement
+
+from scripts import gaussian_packing as packing
+from . import pipeline
+
+
+def write_ply(path, count, opacity="opacity_linear"):
+    vertices = np.zeros(count, dtype=[("x", "f4"), (opacity, "f4")])
+    PlyData([PlyElement.describe(vertices, "vertex")]).write(path)
+
+
+class PackingTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name)
+        self.log = io.BytesIO()
+        self.merges = []
+        self.encodes = []
+        budgets = patch.object(packing, "BUDGETS", {"lite": 3, "quality": 10})
+        budgets.start()
+        self.addCleanup(budgets.stop)
+
+    def transform(self, *args):
+        if args[0] == "--gpu":
+            source, target = args[-2:]
+            self.encodes.append(source.name)
+            n = PlyData.read(source)["vertex"].count
+            with ZipFile(target, "x") as archive:
+                archive.writestr("meta.json", json.dumps(dict(version=3, count=n)))
+        else:
+            source, action, count, target = args
+            self.assertEqual(action, "--decimate-adaptive")
+            self.merges.append((source.name, int(count)))
+            write_ply(target, int(count))
+
+    def generate(self, n, transform=None):
+        write_ply(self.work / "canonical.ply", n, "opacity")
+        return packing.pack_profiles(self.work, transform or self.transform, self.log)
+
+    def test_real_counts_and_rounding(self):
+        for n, expected in [
+            (250_000, 250_000),
+            (1_999_998, 1_999_998),
+            (1_999_999, 1_000_000),
+            (2_000_000, 1_000_000),
+            (5_869_650, 1_467_413),
+            (7_080_361, 1_770_091),
+            (12_000_001, 1_500_001),
+        ]:
+            self.assertEqual(packing.common_count(n, 1_000_000), expected)
+
+    def test_lite_first_then_quality_from_same_intermediate(self):
+        profiles = self.generate(57)
+        self.assertEqual(next(profiles)[0], "lite")
+        self.assertEqual(self.merges, [("canonical.ply", 15), ("common.ply", 3)])
+        self.assertEqual(self.encodes, ["lite.ply"])
+        self.assertEqual(next(profiles)[0], "quality")
+        self.assertEqual(self.merges[-1], ("common.ply", 10))
+        self.assertTrue((self.work / "canonical.ply").exists())
+
+    def test_checkpoint_exactly_quality(self):
+        self.assertEqual([n for _, _, n in self.generate(39)], [3, 10])
+        self.assertEqual(self.merges, [("canonical.ply", 10), ("common.ply", 3)])
+        self.assertEqual(self.encodes, ["lite.ply", "common.ply"])
+
+    def test_no_shared_round(self):
+        self.assertEqual([n for _, _, n in self.generate(18)], [3, 10])
+        self.assertEqual(self.merges, [("canonical.ply", 3), ("canonical.ply", 10)])
+
+    def test_small_model_keeps_all_rows(self):
+        self.assertEqual([n for _, _, n in self.generate(7)], [3, 7])
+        self.assertEqual(self.encodes, ["lite.ply", "canonical.ply"])
+
+    def test_only_lite_if_it_fits(self):
+        self.assertEqual([name for name, _, _ in self.generate(3)], ["lite"])
+        self.assertFalse(self.merges)
+
+    def test_wrong_intermediate_count_triggers_independent_merges(self):
+        def broken(*args):
+            if args[-1].name == "common.ply":
+                write_ply(args[-1], 14)
+            else:
+                self.transform(*args)
+
+        self.assertEqual([n for _, _, n in self.generate(57, broken)], [3, 10])
+        self.assertEqual(self.merges, [("canonical.ply", 3), ("canonical.ply", 10)])
+        self.assertIn(b"fallback", self.log.getvalue())
+
+    def test_corrupt_shared_branch_retries_from_original(self):
+        def broken(*args):
+            if args[-1].name == "lite.sog" and len(self.merges) == 2:
+                args[-1].write_bytes(b"interrupted")
+            else:
+                self.transform(*args)
+
+        self.assertEqual([n for _, _, n in self.generate(57, broken)], [3, 10])
+        self.assertEqual(self.merges[-2:], [("canonical.ply", 3), ("canonical.ply", 10)])
+
+    def test_failed_quality_retry_preserves_published_lite(self):
+        events = []
+
+        def run(args, **kwargs):
+            folder = kwargs["cwd"]
+            if args[0] == "node":
+                if args[-1].name == "quality.ply":
+                    raise subprocess.CalledProcessError(1, "decimation")
+                self.transform(*args[2:])
+            elif args[1] == pipeline.HERE / "prepare.py":
+                write_ply(folder / "canonical.ply", 57, "opacity")
+                (folder / "camera.json").write_text("{}")
+
+        with (
+            patch.object(pipeline, "extract_frames", return_value=47),
+            patch.object(pipeline.subprocess, "run", side_effect=run),
+        ):
+            pipeline.process(self.work, lambda stage, **info: events.append((stage, info)))
+        self.assertEqual(events[-2][0], "packing")
+        self.assertEqual(events[-2][1]["profiles"][0]["id"], "lite")
+        self.assertEqual(events[-1], ("ready", {"warning": "QUALITY_FAILED"}))
+        self.assertTrue((self.work / "lite.sog").is_file())
+        self.assertFalse((self.work / "quality.sog").exists())
+        self.assertFalse(list(self.work.glob("scratch-*")))

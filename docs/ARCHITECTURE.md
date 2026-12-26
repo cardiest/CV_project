@@ -121,7 +121,7 @@ FRAMES_DIR="$JOB/frames" envs/anysplat/bin/python scripts/run_infer.py \
 
 ### 4.1 From PLY to SOG
 
-Use [SplatTransform](https://developer.playcanvas.com/user-manual/splat-transform/) on the server to generate SOG v3. Build each profile independently from one canonical PLY after a single AnySplat pass. Publish the light asset while the server continues processing the detailed one. The phone loads one profile at a time.
+The server uses [SplatTransform](https://developer.playcanvas.com/user-manual/splat-transform/) to generate SOG v3. After a single AnySplat pass the [packer](../scripts/gaussian_packing.py) shares complete adaptive merge generations down to the last halving that still covers the Quality budget. Each tier then uses the same unquantized intermediate. If no round can be shared, use the canonical PLY. Publish Lite first. A failed shared branch retries from the canonical PLY. The phone loads one profile at a time.
 
 | Profile | Target Gaussians | Local sample bytes | Use |
 | --- | ---: | ---: | --- |
@@ -136,12 +136,13 @@ These values come from an independent local run in `outputs/local-31/` with a 27
 3. Validate decoding, actual counts and byte sizes for each profile. Publish immutable assets, atomically replace the manifest and then update the SQLite revision and state. Revision 1 lists only the light asset and revision 2 adds the detailed asset. Keep unverified files private.
 
 ```bash
-# Input is the validated canonical PLY for this job.
-splat-transform canonical.ply --decimate-adaptive 250000 lite.ply
-splat-transform --sog-version 3 lite.ply lite.sog
-# Publish lite after validation, then build quality from the same source.
-splat-transform canonical.ply --decimate-adaptive 1000000 quality.ply
-splat-transform --sog-version 3 quality.ply quality.sog
+# Example for the 5,869,650-row classroom reconstruction only.
+splat-transform canonical.ply --decimate-adaptive 1467413 common.ply
+splat-transform common.ply --decimate-adaptive 250000 lite.ply
+splat-transform --gpu cpu --sog-version 3 lite.ply lite.sog
+# Validate and publish Lite before starting the Quality branch.
+splat-transform common.ply --decimate-adaptive 1000000 quality.ply
+splat-transform --gpu cpu --sog-version 3 quality.ply quality.sog
 ```
 
 ### 4.2 Camera coordinates and initial view

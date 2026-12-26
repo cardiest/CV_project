@@ -13,16 +13,10 @@ import numpy as np
 from plyfile import PlyData
 
 import quality_pilot as q
+from gaussian_packing import common_count
 
 METHODS = ("base", "shared", "uniform", "prune")
 PRUNE_TO = 1 << 22
-
-
-def common_count(n, largest):
-    """Stop at the last complete halving before the two requested budgets diverge."""
-    while n > largest and (n + 1) // 2 >= largest:
-        n = (n + 1) // 2
-    return n
 
 
 def prune(source, target):

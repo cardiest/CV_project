@@ -112,6 +112,29 @@ sharpness, exposure, track retention, spatial coverage and time/motion spacing.
 hard maximum are both 80. Values below 2 are raised to 2. Remove any legacy
 `JOB_FRAMES=31` override before starting the service to use the new default.
 
+## Shared Gaussian packing
+
+The [packer](../scripts/gaussian_packing.py) reads the canonical PLY after a
+single reconstruction. It reuses complete adaptive merge generations down to
+the last count that still covers Quality. For example, 5,869,650 inputs can
+share a 1,467,413-row PLY. Lite and Quality then branch from that unquantized
+intermediate. Its `opacity_linear` can exceed one and must survive unchanged.
+The worker publishes Lite as soon as it passes validation. It never builds
+Quality from a quantized Lite file.
+
+If a full halving would go below 1M, both tiers can use the original directly.
+If the intermediate is exactly 1M, Quality only needs encoding. Models of at
+most 250k Gaussians yield a single asset. The scratch directory retains the
+original until packing finishes. A shared-stage failure switches to independent
+packing. A failed branch using the intermediate retries from the original once.
+If Quality still fails, the existing Lite and `QUALITY_FAILED` behavior remain.
+
+The `[packing]` records in `worker.log` give cumulative seconds from the
+canonical input through each stage, including subprocess startup. The Lite
+and Quality entries include archive validation and precede their respective
+digest calculations and publication. Fallback records identify the failed step.
+The [original comparison](../results/packing-pilot.md) uses CLI timers.
+
 ## Compare phone and server throughput
 
 With `server.preview` running, open `/network.html` on the phone and tap
@@ -131,7 +154,7 @@ access and phone backgrounding. Use the IP for the selected adapter.
 ## Check the API
 
 With `httpx` installed in the same environment, run
-`python -m unittest server.test_api server.test_pipeline scripts.test_selection_pilot`
+`python -m unittest server.test_api server.test_pipeline server.test_packing scripts.test_selection_pilot`
 from the repository root. The extraction tests use synthetic videos and real
 FFmpeg to check frame placement, both fallbacks and the 80-view cap. The API test uses
 a temporary database, the sample clip and a stub queue. It checks input

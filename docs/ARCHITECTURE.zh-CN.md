@@ -121,7 +121,7 @@ FRAMES_DIR="$JOB/frames" envs/anysplat/bin/python scripts/run_infer.py \
 
 ### 4.1 从 PLY 到 SOG
 
-服务器用 [SplatTransform](https://developer.playcanvas.com/user-manual/splat-transform/) 生成 SOG v3。每个档位从同一个标准化 PLY 单独生成，只执行一次 AnySplat 推理。轻量版先发布，高清版继续在服务器处理。手机一次只加载一档。
+服务器用 [SplatTransform](https://developer.playcanvas.com/user-manual/splat-transform/) 生成 SOG v3。AnySplat 只推理一次。[压缩模块](../scripts/gaussian_packing.py)复用完整的自适应合并轮次，在下一轮减半将低于高清预算前停止。两档从同一份未量化的中间 PLY 继续合并。无可共享轮次时直接使用标准化 PLY。轻量版先发布，使用中间文件的分支失败时回到标准化 PLY 重试。手机一次只加载一档。
 
 | 档位 | 目标高斯数 | 本地样本字节数 | 用途 |
 | --- | ---: | ---: | --- |
@@ -136,12 +136,13 @@ FRAMES_DIR="$JOB/frames" envs/anysplat/bin/python scripts/run_infer.py \
 3. 对每档检查可解码性、实际数量和字节数。先发布不可变模型文件，再原子替换清单，最后更新 SQLite 中的版本和状态。版本 1 只列轻量版，版本 2 追加高清版。未验证的文件不可下载。
 
 ```bash
-# Input is the validated canonical PLY for this job.
-splat-transform canonical.ply --decimate-adaptive 250000 lite.ply
-splat-transform --sog-version 3 lite.ply lite.sog
-# Publish lite after validation, then build quality from the same source.
-splat-transform canonical.ply --decimate-adaptive 1000000 quality.ply
-splat-transform --sog-version 3 quality.ply quality.sog
+# 仅以 5,869,650 个高斯的教室重建为例
+splat-transform canonical.ply --decimate-adaptive 1467413 common.ply
+splat-transform common.ply --decimate-adaptive 250000 lite.ply
+splat-transform --gpu cpu --sog-version 3 lite.ply lite.sog
+# 校验并发布轻量版，再生成高清版
+splat-transform common.ply --decimate-adaptive 1000000 quality.ply
+splat-transform --gpu cpu --sog-version 3 quality.ply quality.sog
 ```
 
 ### 4.2 相机坐标与初始视角
