@@ -1,4 +1,4 @@
-"""Replay selected classroom reconstructions using the recorded source-frame split."""
+"""Replay reconstructions using the source-frame split matched to the input video."""
 
 import argparse
 import hashlib
@@ -142,8 +142,16 @@ def run_variant(model, tag, indices, frame, timestamps, tests, references, dest)
     (folder / "scores.json").write_text(json.dumps(result, indent=2), encoding="utf8")
 
 
-def main():
+def load_split(digest):
     data = json.loads(MANIFEST.read_text(encoding="utf8"))
+    if digest != data["video_sha256"]:
+        indoor = json.loads(MANIFEST.with_name("indoor-pilot.json").read_text(encoding="utf8"))
+        if digest != indoor["video_sha256"]:
+            return None
+        for tag, selection in indoor["variants"].items():
+            if not 2 <= len(selection["input"]) <= indoor["max_views"]:
+                raise ValueError(f"Invalid indoor pilot entry for {tag}")
+        return indoor
     pilot = json.loads(MANIFEST.with_name("selection-pilot.json").read_text(encoding="utf8"))
     if pilot["video_sha256"] != data["video_sha256"]:
         raise ValueError("Frame sweep and placement pilot use different source videos.")
@@ -151,16 +159,29 @@ def main():
         if tag in data["variants"] or not 2 <= len(selection["input"]) <= pilot["max_views"]:
             raise ValueError(f"Invalid placement pilot entry for {tag}")
         data["variants"][tag] = selection
+    return data
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", type=Path)
-    parser.add_argument("variants", nargs="+", choices=list(data["variants"]))
+    parser.add_argument("variants", nargs="+")
     parser.add_argument("--out", type=Path, default=ROOT / "outputs" / "frame-replay")
     args = parser.parse_args()
-    if hashlib.sha256(args.video.read_bytes()).hexdigest() != data["video_sha256"]:
-        parser.error("The split only applies to the recorded classroom video.")
+    data = load_split(hashlib.sha256(args.video.read_bytes()).hexdigest())
+    if data is None:
+        parser.error("Use a video matching a recorded split.")
+    if set(args.variants) - data["variants"].keys():
+        parser.error("Available variants for this video: " + ", ".join(data["variants"]))
     tags = list(dict.fromkeys(args.variants))
     if any((args.out / tag).exists() for tag in tags):
         parser.error("Use a different --out to preserve existing reconstructions.")
+    ref_dir = args.out / "reference"
+    source_id = ref_dir / "video.sha256"
+    if ref_dir.exists() and (
+        not source_id.is_file() or source_id.read_text().strip() != data["video_sha256"]
+    ):
+        parser.error("Use a new --out. The existing references cannot be matched to this video.")
 
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -181,8 +202,8 @@ def main():
         truth = torch.stack([frame(i) for i, _ in tests]).permute(0, 2, 3, 1)
         # Restore exact 8-bit reference values after AnySplat input normalization.
         references = ((truth + 1) * 127.5).round().numpy() / 255
-        ref_dir = args.out / "reference"
         ref_dir.mkdir(parents=True, exist_ok=True)
+        source_id.write_text(data["video_sha256"], encoding="ascii")
         for i, image in enumerate(references):
             save_image(image, ref_dir, i)
         model = AnySplat.from_pretrained(str(ANYSPLAT_MODEL_DIR)).cuda().eval()

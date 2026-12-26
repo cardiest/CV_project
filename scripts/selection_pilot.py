@@ -1,4 +1,4 @@
-"""Offline placement and count experiment on the recorded classroom split.
+"""Offline placement and count experiment on the recorded video splits.
 
 Print a replayable selection manifest. Only the 6 fps candidates enter scoring.
 """
@@ -143,14 +143,32 @@ def spaced(progress, count):
     return ids
 
 
+def tracking_count(q, features):
+    """K5a: find the smallest K with acceptable tracking and redundancy on K4."""
+    # Either endpoint may be two candidates in from the boundary.
+    first = max(2, 1 + math.ceil((len(q) - 5) / FPS))
+    for count in range(first, min(len(q), MAX_VIEWS) + 1):
+        ids = path(q, features, count)
+        pairs = [features[i, j] for i, j in zip(ids, ids[1:])]
+        o, _, d, r, n = np.asarray(pairs).T
+        weak = (o < 0.35) | (n < 30)
+        redundant = ~weak & (d < 8) & (r < 0.5)
+        if weak.mean() <= 0.05 and redundant.mean() <= 0.10:
+            return count
+    raise ValueError("No recorded K5a control meets both tracking thresholds")
+
+
 def select(video, split):
     cv2.setNumThreads(4)
     cv2.setRNGSeed(42)
     images = candidates(video)
     size = len(images)
-    source = split["variants"]["a94"]["input"]
+    indoor = "candidate_source" in split
+    source = split["candidate_source"] if indoor else split["variants"]["a94"]["input"]
     if size != len(source):
-        raise ValueError("Candidate pool differs from the recorded classroom split")
+        raise ValueError("Candidate pool differs from the recorded split")
+    if set(source).intersection(i for i, _ in split["test_source_and_seconds"]):
+        raise ValueError("Candidate pool overlaps evaluation frames")
     q = quality(images)
     corners = [cv2.goodFeaturesToTrack(x, 350, 0.01, 7) for x in images]
     features = {
@@ -168,14 +186,23 @@ def select(video, split):
         if len(raw) != int(tag[1:]) or len(raw) > MAX_VIEWS or raw != sorted(set(raw)):
             raise ValueError(f"Invalid selection for {tag}")
         recorded = split["variants"].get(tag)
-        if recorded is not None:
-            if recorded["input"] != raw:
-                raise ValueError(f"Selection disagrees with the recorded {tag} control")
-            return
-        variants[tag] = {"input": raw}
+        if recorded is not None and recorded["input"] != raw:
+            raise ValueError(f"Selection disagrees with the recorded {tag} control")
+        # The classroom report lists only additions to its earlier frame sweep.
+        if indoor or recorded is None:
+            variants[tag] = {"input": raw}
 
-    # Original K5 count, low-memory control, budget neighbors and latency cap.
-    for k in sorted({33, 39, 46, 48, MAX_VIEWS, budget}):
+    original = tracking_count(q, features)
+    counts = {original, 39, 48, budget}
+    if indoor:
+        baseline = split["baseline_source"]
+        add(f"b{len(baseline)}", [source.index(i) for i in baseline])
+        counts.update([len(baseline), 64])
+        # All placements coincide at the size of the candidate pool.
+        add(f"u{size}", range(size))
+    else:
+        counts.update([46, MAX_VIEWS])
+    for k in sorted(counts):
         add(f"u{k}", np.linspace(0, size - 1, k).round().astype(int))
         add(f"a{k}", path(q, features, k))
         add(f"h{k}", path(q, features, k, mixed))
@@ -184,6 +211,7 @@ def select(video, split):
     return dict(
         video_sha256=split["video_sha256"],
         max_views=MAX_VIEWS,
+        tracking_count=original,
         selected_count=budget,
         selected_variant=f"u{budget}" if fallback else f"h{budget}",
         fallback=fallback,
@@ -195,10 +223,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", type=Path)
     args = parser.parse_args()
-    split = json.loads((ROOT / "results/frame-sweep.json").read_text(encoding="utf8"))
-    if hashlib.sha256(args.video.read_bytes()).hexdigest() != split["video_sha256"]:
-        parser.error("Use the original classroom video for this pilot.")
-    print(json.dumps(select(args.video, split)))
+    digest = hashlib.sha256(args.video.read_bytes()).hexdigest()
+    for name in ("frame-sweep.json", "indoor-pilot.json"):
+        split = json.loads((ROOT / "results" / name).read_text(encoding="utf8"))
+        if digest == split["video_sha256"]:
+            print(json.dumps(select(args.video, split)))
+            return
+    parser.error("Use a video matching a recorded split.")
 
 
 if __name__ == "__main__":

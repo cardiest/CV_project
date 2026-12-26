@@ -2,9 +2,9 @@
 
 [System architecture](ARCHITECTURE.md) · [Chinese engineering notes](EXPERIMENT_DESIGN.zh-CN.md) · [Model credits](../THIRD_PARTY_NOTICES.md)
 
-**Cap the local experiment at 80 inputs per pass.** Estimate the count from the video, then place the frames. Keep 31 as the worker baseline and fixed 48 as a control for adaptive counts. Judge the final result by mobile time to first interaction and image quality.
+**Cap the local experiment at 80 inputs per pass.** Estimate the count from the video, then place the frames. Keep the worker baseline of 2 fps with at most 31 inputs and fixed 48 as a control for adaptive counts. Judge the final result by mobile time to first interaction and image quality.
 
-**Pilot decision.** The [placement pilot](../results/selection-pilot.md) selected 47 inputs using motion, then balanced time and motion in the placement score. It came close to fixed 48 with the same placement rule. Retain simple stratified quality sampling as another comparator. More scenes and independently captured views are needed. For Gaussians, measure the time savings and quality loss of pruning separately against the existing merge.
+**Two pilot clips.** The same motion budget and hybrid placement selected 47 inputs in the [classroom](../results/selection-pilot.md) and 54 in the [indoor desk scene](../results/indoor-pilot.md). Compared with fixed hybrid 48, mean PSNR changed by −0.004 and +0.481 dB respectively. Both pilots use withheld views along the recorded path. More scenes and independently captured views are needed. For Gaussians, measure the time savings and quality loss of pruning separately against the existing merge.
 
 ## 1. What each experiment measures
 
@@ -32,11 +32,11 @@ The [worker](../server/pipeline.py) extracts at 2 fps, up to 120 images. [Infere
 | K2 | K1 plus tracking score A | Planned |
 | K3 | K2 plus grid coverage and motion score B | Planned |
 | K4 | K3 plus residual motion after homography fitting, fixed count | Pilot below |
-| K5a / K5b | Original weak-pair threshold / count from adjacent motion | Selected 33 / 47 views |
+| K5a / K5b | Original weak-pair threshold / count from adjacent motion | Classroom 33 / 47, indoor desk 55 / 54 |
 | K6 | Uniform over the same pool at the matched count | Measured |
 | K7 | Best quality in each time bin | Measured at 48 |
 | K8 | Allocate positions by cumulative activity | Measured at 48 |
-| K9 | Add a time and motion spacing penalty to K4 | Measured at 33, 39, 46, 47, 48, 80 |
+| K9 | Add a time and motion spacing penalty to K4 | Both clips at 39, 48, both automatic counts and additional resource controls |
 
 Use the same candidate pool, endpoint constraints and dynamic program for K1–K4 ablations. Disable unused terms without rescaling the others. K5 controls the count independently of placement. K0 keeps the original 2 fps reference.
 
@@ -118,7 +118,7 @@ E_H(i,j) = E(i,j) - 0.35 ((K-1)(P(j)-P(i)) - 1)^2
 
 Keep the K4 frame term, endpoint rules and backtracking. Compare A and H at equal K to isolate the spacing penalty. Compare A33 and A47 to isolate the count policy under the same placement rule. Avoid ranking raw cumulative scores across counts.
 
-**Fallbacks for integration.** If more than half the adjacent pairs are weak, use uniform sampling at `min(C, max(2, round(2N/6)))` views. On longer clips or smaller budgets extend the maximum index gap to at least `max(6, ceil((N-1)/(K-1)))` and cache the required pairs. If no path reaches the end, fall back to uniform sampling at the same count. After a real GPU allocation failure, release the failed process and retry once at a lower verified count if available. Log the cap, actual count, timestamps and fallback reason. The offline script is limited to the classroom split. Long clips and service recovery remain future work.
+**Fallbacks for integration.** If more than half the adjacent pairs are weak, use uniform sampling at `min(C, max(2, round(2N/6)))` views. On longer clips or smaller budgets extend the maximum index gap to at least `max(6, ceil((N-1)/(K-1)))` and cache the required pairs. If no path reaches the end, fall back to uniform sampling at the same count. After a real GPU allocation failure, release the failed process and retry once at a lower verified count if available. Log the cap, actual count, timestamps and fallback reason. The offline scripts match the video fingerprint to the classroom or indoor desk split. Long clips and service recovery remain future work.
 
 #### Classroom placement pilot
 
@@ -134,9 +134,32 @@ The [pilot report](../results/selection-pilot.md) reuses 45 held-out photographs
 
 H48 allocated two more slots to the first 10 s than A48. The longest input gap fell from 0.67 to 0.50 s. Mean PSNR rose by about 0.11 dB in the first segment and fell by about 0.04 dB in the last. Q48 came close to A48 on the means and is a low-cost alternative. M48 and A48 have the same split yet differ in quality, so the exact frame choices also matter.
 
-**Prioritize K5b + H in the next study.** All 47 automatic H47 inputs also occur in H48. Their means differ by only 0.004 dB. H80 took 38.56 s and scored 0.152 dB below H47. Keep fixed H48 and Q48 to test whether adapting the count adds value across clips. Include 39 for a smaller memory footprint and reserve 80 for high demand when resources allow.
+All 47 automatic H47 inputs also occur in H48. Their means differ by only 0.004 dB. H80 took 38.56 s and scored 0.152 dB below H47.
 
-### Capacity probe with actual AnySplat inference
+#### Second clip · indoor desk scene
+
+The [indoor comparison](../results/indoor-pilot.md) reused the classroom settings. This 12.22 s video yields 24 inputs at the service rate and 73 candidates at 6 fps, limiting this comparison to 73 inputs. All selections bracket the same 34 withheld photos. K5b accumulated 52.9779 units of activity and selected 54 views. K5a first met the thresholds on a 55-view K4 path.
+
+| Policy | Inputs | PSNR ↑ | SSIM ↑ | P10 PSNR ↑ |
+| --- | ---: | ---: | ---: | ---: |
+| K0 worker baseline | 24 | 19.024 | 0.6750 | 15.98 |
+| U39 uniform | 39 | 20.176 | 0.7256 | 17.25 |
+| U48 uniform | 48 | 20.357 | 0.7356 | 17.38 |
+| Q48 stratified quality | 48 | 20.391 | 0.7272 | 17.45 |
+| H48 fixed hybrid | 48 | 20.149 | 0.7241 | 17.49 |
+| U54 uniform | 54 | 19.985 | 0.7178 | 17.32 |
+| A54 adaptive | 54 | 20.383 | 0.7349 | 17.52 |
+| K5b + H automatic hybrid | 54 | 20.630 | 0.7479 | 17.82 |
+| K5a + H tracking count with hybrid placement | 55 | 20.743 | 0.7508 | 17.92 |
+| A64 adaptive | 64 | 20.757 | 0.7513 | 18.14 |
+| H64 hybrid | 64 | 20.848 | 0.7569 | 18.07 |
+| Full pool | 73 | 20.984 | 0.7594 | 18.49 |
+
+**Separate placement from count.** At 48 inputs, H48 chose 16 views before 6 s and U48 chose 24. Each part has 17 test images. H48 lost 0.925 dB to U48 in the first part and gained 0.511 dB later. H54 increased the allocation to 20 and 34 inputs respectively. It beat H48 on 25 of 34 images for PSNR. The two selections share 40 inputs, so the comparison changes both count and placement.
+
+**Quality and cost.** All 73 views gave the best mean scores, gaining 0.354 dB over H54. The gain was 0.653 dB in the first 6 s and 0.056 dB later. This produced 8.79 million Gaussians and reached a sampled Windows process peak of 6.27 GiB of shared GPU memory. U39 took 7.87 s and slightly exceeded H48 on both means. A next test could enforce a minimum sampling density per time interval at a fixed count, checking both early coverage and late quality. Two videos do not establish a general default.
+
+### Classroom capacity probe with actual AnySplat inference
 
 The same 94 candidates were exported at full resolution with FFmpeg JPEG quality 2. Each row uses its own K4 selection, 448 × 448 model inputs and a single synchronized forward pass on the 12 GiB RTX 4080 Laptop GPU. Camera shapes and finite poses, positions, scales, rotations and opacities were checked.
 
