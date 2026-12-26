@@ -3,7 +3,24 @@
 > **课程**：计算机视觉（2026 秋）
 > **选题**：6 — 3D Gaussian Splatting on Mobile Devices
 > **指导学长**：李林飞（Linfei Li）
-> **公网入口**　[https://3d.wyrnm.top](https://3d.wyrnm.top) 由本机 GPU 服务经 frp 提供。电脑开机联网且服务运行时可上传和重建。启动与停止方式见[部署说明](docs/PUBLIC_DEPLOYMENT.zh-CN.md)。
+> **公网入口**　[https://3d.wyrnm.top](https://3d.wyrnm.top) 由本机 GPU 服务经 frp 提供。电脑开机联网且服务运行时可上传和重建。
+
+## 本机启停服务
+
+在项目根目录打开 **Windows PowerShell**，按需执行下表中的命令。
+
+| 操作 | 命令 |
+| --- | --- |
+| 后台启动公网服务 | `.\deploy\Start-Public.ps1` |
+| 停止公网服务 | `.\deploy\Start-Public.ps1 -Stop` |
+| 前端改动后重新构建并启动 | `.\deploy\Start-Public.ps1 -Build` |
+
+启动脚本会一并启动 frpc 和 Caddy。重启前先执行停止命令，等队列清空、服务退出。只改了后端时，正常启动即可。配置和日志位置见[公网部署说明](docs/PUBLIC_DEPLOYMENT.zh-CN.md)。
+
+**仅在本机预览**时，运行 `.\envs\anysplat\Scripts\python.exe -m server.preview`，打开 [http://127.0.0.1:4173](http://127.0.0.1:4173)。在同一窗口按 `Ctrl+C` 停止。首次使用见[环境与构建说明](server/README.md#start)。
+
+## 项目概览
+
 > **当前状态**　[手机 Web 应用](web/README.md)已接入系统相机入口、选片预览、上传、任务进度和双档 3DGS 查看。桌面 Chrome 已实传教室视频并完成本机 GPU 重建。手机原生相机唤起和真机性能待验收。
 > **创新点一 · 自适应关键帧选择**　[服务端](server/pipeline.py)默认以 6 fps 分析整段视频，按光流运动量确定输入数量，再结合清晰度、曝光、跟踪可靠性和画面覆盖，用[动态规划](scripts/frame_selection.py)选出最多 80 帧。预算允许时每连续 3 个候选至少保留 1 个。选帧实验固定后续压缩方式，在 100 万高斯预算下，教室和室内桌面的平均 PSNR 比原 2 fps 方案分别提高 0.130 和 1.717 dB。[实验设计](docs/EXPERIMENT_DESIGN.zh-CN.md) · [画质对照与局限](results/quality-vs-2fps.md)
 >
