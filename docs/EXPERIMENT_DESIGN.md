@@ -2,15 +2,15 @@
 
 [System architecture](ARCHITECTURE.md) · [Chinese engineering notes](EXPERIMENT_DESIGN.zh-CN.md) · [Model credits](../THIRD_PARTY_NOTICES.md)
 
-**Cap the local experiment at 80 inputs per pass.** Estimate the count from the video, then place the frames. Keep the worker baseline of 2 fps with at most 31 inputs and fixed 48 as a control for adaptive counts. Judge the final result by mobile time to first interaction and image quality.
+**Does adaptive selection improve reconstruction over the worker's 2 fps input?** Compare image quality on the same held-out photographs from each clip at equal final Gaussian budgets. Report the downloadable Quality and Lite profiles first. Use uncompressed models and count-matched uniform controls to explain differences. The local experiment caps a forward pass at 80 inputs.
 
-**Two pilot clips.** The same motion budget and hybrid placement selected 47 inputs in the [classroom](../results/selection-pilot.md) and 54 in the [indoor desk scene](../results/indoor-pilot.md). Compared with fixed hybrid 48, mean PSNR changed by −0.004 and +0.481 dB respectively. Both pilots use withheld views along the recorded path. More scenes and independently captured views are needed. For Gaussians, measure the time savings and quality loss of pruning separately against the existing merge.
+**The primary method follows the previous recommendation, K5b + F.** Estimate view demand from motion, then place frames using quality, tracking, coverage and hybrid spacing with a maximum gap. This changes the input from 31 to 47 views in the [classroom](../results/selection-pilot.md) and from 24 to 54 in the [indoor desk scene](../results/indoor-pilot.md). F reproduced the original H paths on both clips. Fixed 48 and the two explicit quota policies are ablations.
 
 ## 1. What each experiment measures
 
 | Study | Change | Hold fixed | Primary comparison |
 | --- | --- | --- | --- |
-| K · Keyframes | Frame count and placement, with separate controls for each | Source clip, crop, pretrained weights, inference settings and renderer | Render each reconstruction at registered test cameras and compare with **real photographs** |
+| K · Keyframes | Frame count and placement, with separate controls for each | Source clip, crop, pretrained weights, inference settings and renderer | Compare renders with **real photographs**. The pilot uses held-out video frames. Future tests will use independently calibrated cameras |
 | G · Gaussians | Which Gaussians to remove or merge | One source PLY, its poses, view split, final count, encoding and renderer | Compare each decoded result with **renders of the original PLY** at the same cameras |
 
 The pilot used a 15.61 s Redmi K70 Pro classroom clip. Study G uses the uniform K0 reconstruction with **4,071,524 Gaussians** in a 276,864,049-byte PLY. The K4 capacity probe below uses different frames. The [historical benchmark](../results/metrics.json) contains 4,062,946 Gaussians from another run. Keep these records separate.
@@ -19,7 +19,30 @@ Both studies keep the AnySplat and VGGT weights frozen. The placement experiment
 
 ## 2. K · Adaptive keyframe selection
 
-**Hypothesis.** Spend more views on fast motion or new scene coverage. Skip redundant frames during pauses. Test whether the extra views improve held-out image quality enough to justify their cost.
+### Primary experiment against fixed 2 fps
+
+[Quality comparison](../results/quality-vs-2fps.md) · [Per-view scores](../results/quality-vs-2fps.json) · [Replay script](../scripts/quality_pilot.py)
+
+1. **Test the whole method.** Keep the worker's original sampling phase for K0. Independently compress each reconstruction to 250,000 and 1,000,000 Gaussians, encode as SOG v3 and decode before rendering.
+2. **Test placement.** U and F receive the same input count and 6 fps candidate pool. U spaces inputs uniformly. F uses the dynamic program. Comparing K0 with U changes count, sampling phase and endpoints together.
+3. **Check the spread of the gains.** Report per-clip means, tenth-percentile PSNR, improved-view counts and examples of regressions. The 79 held-out images are correlated observations from two clips.
+
+Arrows run from the 2 fps worker to adaptive selection. PSNR and its tenth percentile (P10) are in dB. The final column counts views with higher PSNR. Differences use unrounded scores.
+
+| Clip and profile | Inputs | PSNR | Δ PSNR | SSIM | Δ P10 | PSNR wins |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Classroom · Quality | 31 → 47 | 19.963 → 20.093 | +0.130 | 0.7126 → 0.7241 | +0.800 | 23/45 |
+| Classroom · Lite | 31 → 47 | 18.876 → 19.106 | +0.230 | 0.6672 → 0.6889 | +0.875 | 25/45 |
+| Classroom · Raw | 31 → 47 | 20.718 → 20.923 | +0.204 | 0.7724 → 0.7826 | +0.724 | 31/45 |
+| Indoor · Quality | 24 → 54 | 18.601 → 20.318 | +1.717 | 0.6177 → 0.7073 | +2.197 | 30/34 |
+| Indoor · Lite | 24 → 54 | 18.048 → 19.884 | +1.837 | 0.5660 → 0.6752 | +2.458 | 31/34 |
+| Indoor · Raw | 24 → 54 | 19.024 → 20.630 | +1.606 | 0.6750 → 0.7479 | +1.846 | 29/34 |
+
+**The classroom gains concentrate in harder views. Indoor gains are more widespread.** Classroom Quality lost 0.246 dB on average in the first 10 seconds and gained 0.812 dB later. The cabinet doors show less ghosting at 13.149 s. Indoor Quality improved in 30 of 34 views. The monitor and desk mat align better with the photograph at 11.488 s, though small lettering remains blurry.
+
+**Placement contributes at equal input counts.** In the order K0, matched uniform U and adaptive F, mean Quality PSNR went from 19.963 → 19.990 → 20.093 dB in the classroom and 18.601 → 19.507 → 20.318 dB indoors. F gained 0.103 and 0.811 dB over U respectively. The original H selections already met the gap limit on both clips, so this comparison cannot isolate a gain from enforcing the minimum density.
+
+Both SOG profiles were decoded and rendered with gsplat using interpolated poses from each reconstruction. The results include pose error on two previously studied camera paths. Independent geometry accuracy, phone rendering and generalization to new scenes remain untested.
 
 ### Controls and ablations
 
@@ -175,9 +198,7 @@ Keep K9 scoring and split each adjacent pair's clipped motion between its endpoi
 
 Cells show mean PSNR in dB and SSIM over 45 classroom and 34 indoor test images respectively. The original selections already satisfied the floor and F reproduced their exact input IDs. D gained 0.347 dB indoors at 48 inputs, but only 0.006 dB at 54 with a slight SSIM loss. Both D and C showed misalignment near 10.819 s in the classroom. These results support testing the gap limit with original scoring on additional scenes before enforcing quotas.
 
-Over four automatic trials per method in the H/D study, median classroom selection time fell from 0.973 to 0.498 s while inference changed from 11.137 to 11.202 s. Indoors the respective changes were 1.233 to 0.655 s and 16.162 to 16.453 s. The [full comparison](../results/density-pilot.md) reports the paired trials, difficult views, limitations and replay commands.
-
-In the separate CPU comparison of F with H, classroom selection fell from 1.003 to 0.520 s and indoor selection from 1.250 to 0.663 s. Because all input IDs and their order matched exactly, F reused the H reconstructions.
+The [previous ablation](../results/density-pilot.md) retains timing and per-view records. The primary experiment rebuilt the full model and both SOG profiles for F. Selection time alone cannot measure the delay from upload to interaction.
 
 ### Classroom capacity probe with actual AnySplat inference
 
@@ -266,7 +287,7 @@ Test the unweighted baseline first, then visibility weighting, then edge protect
 ## 4. Next experiments and integration
 
 1. **Capture and split.** Include a structured classroom, a low-texture corridor and a tabletop object. Reserve real test photos before selecting frames or tuning parameters. Use one independent camera calibration and register each reconstruction to the same evaluation poses using shared anchors. Report registration failures and exclude unaligned image pairs from pixel metrics.
-2. **Run K first.** Freeze the 40 px target and hybrid weights. For each clip compare U, A and H at the counts selected by K5a and K5b. Keep K0, fixed Q48 and H48. Apply C to all fixed controls too. Profile 39, 64 and 80 for resources. Compare uncompressed renders, then a fixed G3 profile. Record per-scene PSNR, SSIM, LPIPS, P10 PSNR, coverage, success rate, stage times and memory. Aggregate by scene to avoid treating correlated frames as independent scenes.
+2. **Repeat K on new scenes.** Freeze the 40 px target and hybrid weights. Compare K0, K5b + F and count-matched U on the Quality and Lite profiles of G3. Report per-scene PSNR, SSIM, LPIPS, P10 PSNR, fraction of improved views, coverage and success rate. Use raw models, K5a, A, H, fixed Q48 and H48 for ablations. Apply C to all fixed controls too. Check memory and end-to-end latency separately at 39, 64 and 80 inputs.
 3. **Run G separately.** Freeze a single reconstruction per scene. Compare G0–G5, including the unpruned encoding control. Save per-view scores, worst views and matched crops of windows, text and desk edges. Repeat cold and warm timings at least three times each and report medians with individual observations.
 4. **Check the phone.** On a Redmi K70 Pro, record browser, network, canvas resolution and thermal conditions. Measure upload confirmation to first interaction, download, switching, active FPS and P95 frame time on the same 30 s path. Check offline interaction and record failures or WebGL context loss. Phone measurements are pending.
 5. **Integrate only after comparison.** Proposed `server/keyframes.py` would supply ordered frames before inference without resampling. Proposed `server/pruning.py` would receive the raw PLY and poses before canonicalization. Keep the original camera framing and both independent profile budgets. Proposed `FRAME_STRATEGY` and `PRUNE_STRATEGY` switches would default to K0 and G3. Enable alternatives only when repeated tests show the intended benefit at acceptable quality and latency.
