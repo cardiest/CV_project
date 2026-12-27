@@ -43,11 +43,11 @@ flowchart TB
 | 手机 Web 应用 | Vue 3、TypeScript、Vite、SuperSplat Viewer | 拍摄或选片、上传和查询进度、下载一个模型档位、处理触摸操作 |
 | HTTP 服务 | FastAPI、Uvicorn | 管理会话、校验视频、创建任务、查询状态、授权下载 |
 | 任务与文件 | SQLite、本机数据盘 | SQLite 保存任务状态、归属和结果索引，视频和模型保存在独立目录 |
-| 重建进程 | 单 GPU、FFmpeg、AnySplat、VGGT-1B | 串行领取任务，联合估计位姿并生成高斯，保存原始结果 |
+| 重建进程 | 单 GPU、FFmpeg、AnySplat、VGGT-1B | 并行抽帧，按入队顺序在常驻进程中联合估计位姿并生成高斯 |
 | 模型打包 | Python、plyfile、Node.js、SplatTransform | 规范化 PLY，生成初始镜头，分档精简并发布 SOG |
 | 离线评估 | gsplat、真机浏览器 | 固定视角对比、采集加载和交互性能，支持答辩复现 |
 
-公网入口通过 frp 透传 TCP 443。GPU 主机上的 Caddy 终止 HTTPS、自动管理证书，再通过回环地址连接 FastAPI。静态网页和 `/api/v1/` 接口同源。API 进程不加载模型，独立进程独占 GPU。单卡串行执行可以限制显存峰值，排队期间手机仍能查询状态。打包器由重建进程调用，也能从已有 PLY 单独运行。
+公网入口通过 frp 透传 TCP 443。GPU 主机上的 Caddy 终止 HTTPS、自动管理证书，再通过回环地址连接 FastAPI。静态网页和 `/api/v1/` 接口同源。独立进程持有模型。推理、预剪枝和 WebGPU 合并互斥，CPU 抽帧、导出和编码可以与其他任务的 GPU 工作重叠。手机在排队期间仍能查询状态。
 
 ## 2. 一次任务如何完成
 
@@ -103,7 +103,7 @@ sequenceDiagram
 | --- | --- |
 | 环境准备 | 在部署时依次运行 [clone_anysplat.sh](../scripts/clone_anysplat.sh)、[setup_env.sh](../scripts/setup_env.sh)、[download_weights.sh](../scripts/download_weights.sh)。检查补丁、两套权重和 CUDA，服务启动后不再逐任务下载 |
 | 抽帧 | [服务端](../server/pipeline.py)按 6 fps 提取中心裁切灰度图。[选帧算法](../scripts/frame_selection.py)按运动量确定帧数，预算允许时以最低密度为约束做动态规划。只导出选中的原分辨率 JPEG，并记录选帧日志 |
-| 推理 | [run_infer.py](../scripts/run_infer.py)按时间顺序读取全部选中图像，最多 80 帧，一次推理得到位姿和高斯 |
+| 推理 | [常驻进程](../server/inference.py)按时间顺序读取全部选中图像，最多 80 帧，一次推理得到位姿和高斯 |
 | 打包 | 读取同一任务的 PLY 和相机参数，用 SplatTransform 分档发布模型。失败时复用原始结果 |
 | 调试与评估 | [官方渲染脚本](../scripts/run_official_inference.sh)会重新推理，只用于离线对照。对外服务无需再生成 RGB 和深度视频 |
 
@@ -115,7 +115,7 @@ FRAMES_DIR="$JOB/frames" envs/anysplat/bin/python scripts/run_infer.py \
   --frames 31 --out "$JOB/raw/scene.ply"
 ```
 
-`--out` 能修改 PLY 路径，位姿文件仍固定写到同目录下的 `classroom_poses.pt`。必须对每个任务单独传入 `FRAMES_DIR` 和输出目录。首版以子进程调用，便于复现。后续若模型加载占主要耗时，再将推理提取为常驻进程内的函数，分别测量冷启动和热启动。
+离线脚本通过 `--out` 修改 PLY 路径，位姿文件写到同目录下的 `classroom_poses.pt`。在线服务按任务隔离输入输出目录。公网和预览入口启动时后台加载模型，API 单独运行时在首次推理时加载。后续任务复用权重。[CPU 导出器](../server/prepare.py)直接写标准化 PLY，保留原来的四元数转换、不透明度和相机计算。
 
 ## 4. 手机模型与相机约定
 
@@ -204,7 +204,7 @@ splat-transform --gpu cpu --sog-version 3 common.ply quality.sog
 
 ## 6. 代码组织与部署
 
-以下为目标布局。当前实现将串行 worker 放在 `server/pipeline.py`，以同一 Python 环境启动推理子进程。`data/jobs/` 保存 SQLite、输入和发布文件，帧、原始 PLY 和位姿使用临时目录。保留当前脚本入口，方便单独复现实验。HTTPS 部署、定时清理和资源限制见[公网部署说明](PUBLIC_DEPLOYMENT.zh-CN.md)。
+以下为目标布局。`server/pipeline.py` 最多调度三个在途任务，抽帧最多并行两路，推理和打包各自遵循入队顺序。`data/jobs/` 保存 SQLite、输入和发布文件，帧、高斯属性、PLY 和位姿使用临时目录。HTTPS 部署、定时清理和资源限制见[公网部署说明](PUBLIC_DEPLOYMENT.zh-CN.md)。
 
 ```text
 CV_project/

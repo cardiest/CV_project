@@ -13,6 +13,9 @@ import sys
 import time
 from pathlib import Path
 
+# CUDA and the local AnySplat checkout must be configured before torch imports.
+# ruff: noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 ANYSPLAT_DIR = Path(os.environ.get("ANYSPLAT_DIR", ROOT / "AnySplat")).resolve()
 ANYSPLAT_MODEL_DIR = Path(
@@ -31,8 +34,6 @@ if not (ANYSPLAT_MODEL_DIR / "model.safetensors").is_file():
     raise SystemExit(f"AnySplat weights not found: {ANYSPLAT_MODEL_DIR}")
 if not (VGGT_MODEL_DIR / "model.safetensors").is_file():
     raise SystemExit(f"VGGT-1B weights not found: {VGGT_MODEL_DIR}")
-if not FRAMES_DIR.is_dir():
-    raise SystemExit(f"Frames directory not found: {FRAMES_DIR}")
 
 os.environ["VGGT_MODEL_DIR"] = str(VGGT_MODEL_DIR)
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -44,6 +45,25 @@ import torch
 from src.model.model.anysplat import AnySplat
 from src.model.ply_export import export_ply
 from src.utils.image import process_image
+
+
+def load_model():
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA is not available")
+    model = AnySplat.from_pretrained(str(ANYSPLAT_MODEL_DIR))
+    return model.to("cuda").eval().requires_grad_(False)
+
+
+def predict(model, paths):
+    """Shared by the offline exporter and the resident service."""
+    images = torch.stack([process_image(str(p)) for p in paths], 0).unsqueeze(0).to("cuda")
+    print(f"[input] {tuple(images.shape)}", flush=True)
+    start = time.perf_counter()
+    with torch.no_grad():
+        gaussians, pred_pose = model.inference((images + 1) * 0.5)
+    torch.cuda.synchronize()
+    print(f"[infer] {time.perf_counter()-start:.2f}s", flush=True)
+    return gaussians, pred_pose
 
 
 def main() -> None:
@@ -62,8 +82,8 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    if not torch.cuda.is_available():
-        raise SystemExit("CUDA is not available")
+    if not FRAMES_DIR.is_dir():
+        raise SystemExit(f"Frames directory not found: {FRAMES_DIR}")
 
     paths = sorted(
         FRAMES_DIR / f
@@ -78,20 +98,10 @@ def main() -> None:
         paths = [paths[i] for i in idx]
 
     t0 = time.time()
-    model = AnySplat.from_pretrained(str(ANYSPLAT_MODEL_DIR))
-    model = model.to("cuda").eval()
-    for p in model.parameters():
-        p.requires_grad = False
+    model = load_model()
     print(f"[load] {len(paths)} frames, model loaded in {time.time()-t0:.2f}s", flush=True)
 
-    images = torch.stack([process_image(str(p)) for p in paths], 0).unsqueeze(0).to("cuda")
-    print(f"[input] {tuple(images.shape)}", flush=True)
-
-    t1 = time.time()
-    with torch.no_grad():
-        gaussians, pred_pose = model.inference((images + 1) * 0.5)
-    torch.cuda.synchronize()
-    print(f"[infer] {time.time()-t1:.2f}s", flush=True)
+    gaussians, pred_pose = predict(model, paths)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     export_ply(

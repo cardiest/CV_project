@@ -47,7 +47,7 @@ flowchart TB
 | Model packer | Python, plyfile, Node.js, SplatTransform | Normalize PLY, derive the camera and publish decimated SOG profiles |
 | Offline evaluation | gsplat, phone browser | Compare fixed views and measure loading and interaction for the presentation |
 
-An frp tunnel forwards public TCP port 443 to Caddy on the GPU host. Caddy terminates HTTPS, manages the certificate and forwards requests over loopback to FastAPI for the static site and same-origin `/api/v1/`. Keep model weights out of the API process. A separate worker runs one GPU job at a time to bound peak memory while the phone can still poll. The worker calls the packer, which can also run independently on an existing PLY.
+An frp tunnel forwards public TCP port 443 to Caddy on the GPU host. Caddy terminates HTTPS, manages the certificate and forwards requests over loopback to FastAPI for the static site and same-origin `/api/v1/`. A separate process holds the weights. Inference, pruning and WebGPU merges take turns on the GPU. CPU extraction, export and encoding can overlap another job's GPU work while the phone polls.
 
 ## 2. One reconstruction job
 
@@ -103,7 +103,7 @@ The [classroom experiment](../results/metrics.json) sampled 31 frames from 15.61
 | --- | --- |
 | Provisioning | Run [clone_anysplat.sh](../scripts/clone_anysplat.sh), [setup_env.sh](../scripts/setup_env.sh) and [download_weights.sh](../scripts/download_weights.sh) at deployment. Check the patch, both weight sets and CUDA before accepting jobs |
 | Frame extraction | The [worker](../server/pipeline.py) analyzes 6 fps grayscale center crops. The [selector](../scripts/frame_selection.py) estimates the count from motion and selects views by dynamic programming with a minimum density when feasible. The worker exports only those source-resolution JPEGs and logs the selection |
-| Inference | [run_infer.py](../scripts/run_infer.py) reads every selected image in order, up to 80. A single pass predicts poses and Gaussians |
+| Inference | The [resident process](../server/inference.py) reads every selected image in order, up to 80. A single pass predicts poses and Gaussians |
 | Packaging | Read matching PLY and poses, then publish profiles incrementally with SplatTransform. Reuse raw outputs for retries |
 | Diagnostics | The [official rendering script](../scripts/run_official_inference.sh) runs inference again. Keep it for offline checks and omit RGB and depth video generation from the request path |
 
@@ -115,7 +115,7 @@ FRAMES_DIR="$JOB/frames" envs/anysplat/bin/python scripts/run_infer.py \
   --frames 31 --out "$JOB/raw/scene.ply"
 ```
 
-`--out` changes the PLY path. The script still writes `classroom_poses.pt` beside the PLY, so each job needs its own `FRAMES_DIR` and output directory. Start with subprocesses for reproducibility. If loading dominates latency, extract an inference function and keep the model resident in the worker. Measure cold and warm runs separately.
+The offline script writes `classroom_poses.pt` beside the PLY specified by `--out`. Online jobs have private input and output directories. The public and preview servers preload the model at startup. The API-only entry point loads it on first use. Later jobs reuse weights. The [CPU exporter](../server/prepare.py) writes canonical PLY directly with the original rotation, opacity and camera calculations.
 
 ## 4. Mobile asset and camera contract
 
@@ -204,7 +204,7 @@ Normal progression follows `queued → extracting → reconstructing → packing
 
 ## 6. Repository layout and deployment
 
-This is the target structure. The local implementation runs a serial worker in `server/pipeline.py`. It uses `data/jobs/` for SQLite, uploads and published models, and a temporary directory for extracted frames, PLYs and poses. See [deployment notes](PUBLIC_DEPLOYMENT.zh-CN.md) for HTTPS, resource limits and retention.
+This is the target structure. The scheduler in `server/pipeline.py` allows three active jobs, including up to two extractions. Inference and packaging each respect submission order. The service uses `data/jobs/` for SQLite, uploads and published models, and a temporary directory for frames, Gaussian attributes, PLYs and poses. See [deployment notes](PUBLIC_DEPLOYMENT.zh-CN.md) for HTTPS, resource limits and retention.
 
 ```text
 CV_project/

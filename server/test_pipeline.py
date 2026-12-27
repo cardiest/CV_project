@@ -104,7 +104,8 @@ class ExtractionTest(unittest.TestCase):
     def test_too_few_candidates_stop_before_inference(self):
         self.encode(np.zeros((1, 64, 96), dtype=np.uint8))
         states = []
-        pipeline.process(self.folder, lambda state, **info: states.append((state, info)))
+        with pipeline.JobPool() as pool:
+            pipeline.process(self.folder, lambda state, **info: states.append((state, info)), pool)
         self.assertEqual(
             states,
             [
@@ -126,19 +127,18 @@ class ExtractionTest(unittest.TestCase):
                 (frames / f"{i:05d}.jpg").touch()
             return 54
 
-        with (
-            patch.object(pipeline, "extract_frames", extracted),
-            patch.object(
-                pipeline.subprocess,
-                "run",
-                side_effect=subprocess.CalledProcessError(1, "inference"),
-            ) as run,
-        ):
-            pipeline.process(self.folder, lambda state, **info: states.append((state, info)))
+        def check_inputs(work, minimum):
+            self.assertIsNone(minimum)
+            self.assertEqual(len(list((work / "frames").glob("*.jpg"))), 54)
+            raise RuntimeError("inference")
+
+        with pipeline.JobPool() as pool, patch.object(pipeline, "extract_frames", extracted), \
+                patch.object(pool.model, "call", side_effect=check_inputs) as run:
+            def report(state, **info):
+                states.append((state, info))
+
+            pool.submit(lambda job, p: pipeline.process(self.folder, report, p), self.folder.name).result(5)
         run.assert_called_once()
-        command = run.call_args.args[0]
-        self.assertIn(pipeline.ROOT / "scripts/run_infer.py", command)
-        self.assertNotIn("--frames", command)
         self.assertEqual(states[-1], ("failed", {"error": "INFERENCE_FAILED"}))
         self.assertFalse(list(self.folder.glob("scratch-*")))
         self.assertEqual(self.video.read_bytes(), original)

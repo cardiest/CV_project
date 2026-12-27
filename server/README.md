@@ -1,9 +1,36 @@
 # Local reconstruction service
 
 The [mobile client](../web/README.md) proxies requests to this service. Use
-one Uvicorn process. A single background thread runs each job in turn and
-launches the existing AnySplat script in its own process. Requests, job status
-and published scene metadata are stored in SQLite.
+one Uvicorn process. A bounded [pipeline](pipeline.py) shares a single
+[resident AnySplat process](inference.py) across jobs. SQLite stores job
+ownership, status and published scene metadata.
+
+## Scheduling
+
+The public and preview entry points start loading the model in the background
+at startup. The API-only entry point starts it on first use. The subprocess
+keeps the model in evaluation mode, drops per-job tensors and releases unused
+CUDA cache after each request. A timeout, worker crash or CUDA exception
+discards the process. The next GPU request starts a fresh process. Shutdown
+drains accepted work before closing the model.
+
+Up to three jobs can be active. Two may extract frames simultaneously.
+Inference and packing each follow submission order, even if a later clip
+finishes extraction first. CUDA inference, CUDA pruning and WebGPU merges
+share one exclusive GPU slot. The CPU can export another job or encode SOG
+while this slot is occupied. Packing still publishes Lite before Quality.
+The API keeps its existing states. After frame selection, a job stays in
+`extracting` until its inference turn. The `packing` state includes CPU
+export and waiting for the packer. Only jobs awaiting admission to extraction
+have a queue position.
+
+The worker stages float32 attributes, camera poses and selected JPEGs in
+each job's private workspace. The [CPU exporter](prepare.py) writes the
+canonical PLY directly, retaining the reference rotation conversion and
+opacity transform. It skips unused higher-order SH coefficients. The
+offline `scripts/run_infer.py` and `server/prepare.py` commands still support
+the original two-step export. The private log includes stage start and end
+times in Unix seconds on `[timing]` lines.
 
 ## Start
 
@@ -117,7 +144,7 @@ hard maximum are both 80. Values below 2 are raised to 2. Remove any legacy
 The worker uses [adaptive pruning](../scripts/adaptive_pruning.py) by default
 in the existing `packing` phase for reconstructions above the Quality budget.
 It computes the viewer camera from the full reconstruction first. The pruner
-runs in a separate process so that its CUDA allocations are released before
+runs in the resident process and releases its temporary CUDA buffers before
 SplatTransform starts. It reads `canonical.ply`, `classroom_poses.pt` and
 the ordered JPEGs consumed by AnySplat, starting at `frames/00001.jpg`. It checks the
 numbering and pose count. No offline split or test images are required.
@@ -140,7 +167,7 @@ accumulation to avoid changes from buffer alignment and CUDA summation order.
 
 The private `[packing]` entry for `prune` logs the raw count, demand, kept
 count, protected tiles, edge counts and opacity errors. The worker verifies the
-row count and finite logit opacity in `pruned.ply`. A failed subprocess or
+row count and finite logit opacity in `pruned.ply`. A failed pruning call or
 invalid intermediate falls back to the original shared route. Inputs already
 within the Quality budget skip pruning. All intermediate files remain in the
 job's temporary workspace.
@@ -188,9 +215,33 @@ access and phone backgrounding. Use the IP for the selected adapter.
 ## Check the API
 
 With `httpx` installed in the same environment, run
-`python -m unittest server.test_api server.test_pipeline server.test_packing scripts.test_selection_pilot`
+`python -m unittest discover -s server -t .`
 from the repository root. The extraction tests use synthetic videos and real
 FFmpeg to check frame placement, both fallbacks and the 80-view cap. The API test uses
 a temporary database, the sample clip and a stub queue. It checks input
 validation, duplicate submission, manifest publication, partial failure
 and access across sessions without starting an inference job.
+
+## Measure the queue
+
+See the [two-round service measurements](../results/queue-benchmark.zh-CN.md)
+and [timings and image quality data](../results/queue-benchmark.json).
+
+Use the same video files in the same order for each revision. Run with
+`httpx` installed, a new output directory per run and an otherwise idle GPU.
+The [runner](../scripts/benchmark_queue.py) uses real multipart requests
+through FastAPI TestClient, a private job database and the full GPU worker.
+It includes the first model load in the cold request. The second single
+request and the burst reuse the running service. The burst starts at the
+first POST and ends when all jobs report ready. Polling adds about 150 ms
+of resolution. WAN transfer and phone rendering are outside this test.
+
+```powershell
+python -m scripts.benchmark_queue outputs/after --keep --single b.mp4 a.mp4 b.mp4 c.mp4 d.mp4
+python scripts/compare_queue.py outputs/before outputs/after
+```
+
+`--keep` retains private PLYs and poses in addition to the videos, logs and
+models. Allow several GiB per run. The comparison uses views between the
+first and last selected frames that were excluded from inference. It expects
+the default 250k and 1M profiles and the local gsplat renderer.

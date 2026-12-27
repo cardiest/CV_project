@@ -72,6 +72,7 @@ async def serve():
            for p in site.rglob("*")):
         raise RuntimeError("Rebuild the public site without local media or secrets")
     install_site(app, site, diagnostics=False)
+    app.state.preload_model = True
     programs = Path(os.environ["LOCALAPPDATA"]) / "Programs"
     client = programs / "frp/frpc.exe"
     caddy = programs / "Caddy/caddy.exe"

@@ -10,7 +10,6 @@ import shutil
 import sqlite3
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
@@ -23,7 +22,7 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response, UploadFil
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-from .pipeline import ROOT, process, validate
+from .pipeline import ROOT, JobPool, process, validate
 from .upload_log import UploadLog
 
 DATA = Path(os.getenv("JOBS_DIR", ROOT / "data/jobs")).resolve()
@@ -104,7 +103,7 @@ async def cleanup_loop():
             logging.exception("Job cleanup failed")
 
 
-def work(job):
+def work(job, pool):
     # Publish the final state only after temporary files and log handles close.
     final = ("failed", {"error": "WORKER_INTERRUPTED"})
 
@@ -116,7 +115,7 @@ def work(job):
             report(job, state, **info)
 
     try:
-        process(DATA / job, publish)
+        process(DATA / job, publish, pool)
     except Exception:
         logging.exception("Job %s could not run", job)
     with database() as db:
@@ -145,8 +144,10 @@ async def lifespan(app):
         path.unlink(missing_ok=True)
     app.state.uploads = 0
     app.state.submissions = deque()
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    with JobPool() as pool:
         app.state.pool = pool
+        if getattr(app.state, "preload_model", False):
+            pool.model.start()
         for job in pending:
             if job["state"] == "queued":
                 pool.submit(work, job["id"])

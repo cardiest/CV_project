@@ -5,6 +5,7 @@ import unittest
 from collections import deque
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 
 from fastapi import FastAPI
@@ -41,6 +42,58 @@ class UploadTimeoutTest(unittest.IsolatedAsyncioTestCase):
 
 
 class JobTest(unittest.TestCase):
+    def test_overlapping_extraction_queue_and_shutdown(self):
+        first = Event()
+        second = Event()
+        third = Event()
+        release = Event()
+        events = [first, second, third]
+
+        def extract(video, frames, log):
+            index = int(video.read_bytes())
+            if index < 3:
+                events[index].set()
+            if index == 0:
+                release.wait(10)
+            return 2
+
+        with (
+            TemporaryDirectory() as folder,
+            patch.object(api, "DATA", Path(folder)),
+            patch.object(api, "validate", return_value=None),
+            patch("server.pipeline.extract_frames", side_effect=extract),
+            patch.object(api.app.state, "preload_model", True, create=True),
+            patch("server.pipeline.ResidentModel.start") as preload,
+            patch("server.pipeline.ResidentModel.close") as close,
+            patch("server.pipeline.ResidentModel.call", side_effect=RuntimeError("CUDA out of memory")) as gpu,
+        ):
+            with TestClient(api.app) as client:
+                preload.assert_called_once()
+                client.get("/api/v1/session")
+
+                def submit(i):
+                    return client.post(api.PREFIX, files={"video": ("x.mp4", str(i).encode())},
+                                       headers={"Idempotency-Key": str(i)})
+
+                try:
+                    for i, event in enumerate(events):
+                        self.assertEqual(submit(i).status_code, 202)
+                        self.assertTrue(event.wait(5))
+                    gpu.assert_not_called()
+                    for i in range(api.MAX_QUEUE):
+                        job = submit(i + 3).json()["job_id"]
+                        status = client.get(api.PREFIX + "/" + job).json()
+                        self.assertEqual((status["state"], status["queue_position"]), ("queued", i + 1))
+                    self.assertEqual(submit(7).status_code, 429)
+                finally:
+                    release.set()
+            close.assert_called_once()
+            self.assertEqual(gpu.call_count, 3 + api.MAX_QUEUE)
+            with api.database() as db:
+                results = db.execute("SELECT state,error FROM jobs ORDER BY created").fetchall()
+            self.assertEqual([tuple(row) for row in results], [("failed", "GPU_OOM")] * (3 + api.MAX_QUEUE))
+            self.assertFalse(list(api.DATA.glob("j_*/scratch-*")))
+
     def test_https_disables_diagnostics(self):
         with TemporaryDirectory() as folder:
             dist = Path(folder)
@@ -88,7 +141,7 @@ class JobTest(unittest.TestCase):
             digests = {"lite": "a"*64, "quality": "b"*64}
             receipt = dict(revision=2, sha256=digests)
 
-            def process(path, report):
+            def process(path, report, pool):
                 self.assertEqual((path / "input.mp4").read_bytes(), b"video")
                 (path / "scratch-worker").mkdir()
                 (path / "scratch-worker" / "scene.ply").write_bytes(b"scene")
@@ -97,7 +150,7 @@ class JobTest(unittest.TestCase):
                 report("ready", profiles=[dict(id=k, sha256=v) for k, v in digests.items()])
 
             with patch.object(api, "process", process):
-                api.work(job)
+                api.work(job, api.app.state.pool)
             api.sweep()
             self.assertEqual((root / "input.mp4").read_bytes(), b"video")
             self.assertFalse((root / "scratch-worker").exists())
@@ -146,8 +199,8 @@ class JobTest(unittest.TestCase):
                 with api.database() as db:
                     db.executemany("INSERT INTO jobs(id,state,updated,managed) VALUES (?,?,0,1)",
                                    [(current, "ready"), (active, "extracting"), (failed, "queued")])
-                with patch.object(api, "process", lambda path, report: report("failed")):
-                    api.work(failed)
+                with patch.object(api, "process", lambda path, report, pool: report("failed")):
+                    api.work(failed, api.app.state.pool)
                 self.assertEqual((api.DATA / failed / "input.mp4").read_bytes(), failed.encode())
                 self.assertFalse(list((api.DATA / failed).glob("*.sog")))
                 api.sweep()

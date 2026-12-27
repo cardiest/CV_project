@@ -173,24 +173,32 @@ class PackingTest(unittest.TestCase):
         events = []
 
         def run(args, **kwargs):
-            folder = kwargs["cwd"]
             if args[0] == "node":
+                self.assertEqual(pool.gpu.locked(), args[2] != "--gpu")
                 if args[-1].name == "quality.ply":
                     raise subprocess.CalledProcessError(1, "decimation")
                 self.transform(*args[2:])
-            elif args[1] == pipeline.HERE / "prepare.py":
+
+        def gpu_call(folder, minimum):
+            self.assertTrue(pool.gpu.locked())
+            if minimum is None:
                 write_ply(folder / "canonical.ply", 57, "opacity")
-                (folder / "camera.json").write_text("{}")
-            elif args[1] == pipeline.ROOT / "scripts/adaptive_pruning.py":
-                self.assertEqual(args[2:], (folder, "--minimum", "10"))
-                write_ply(folder / "pruned.ply", 49, "opacity")
-                (folder / "pruning.json").write_text(json.dumps(dict(inputs=57, kept=49)))
+                return None, None
+            self.assertEqual(minimum, 10)
+            write_ply(folder / "pruned.ply", 49, "opacity")
+            return dict(inputs=57, kept=49)
 
         with (
+            pipeline.JobPool() as pool,
+            patch.object(pool.model, "call", side_effect=gpu_call),
+            patch.object(pipeline, "export_canonical", return_value={}),
             patch.object(pipeline, "extract_frames", return_value=47),
             patch.object(pipeline.subprocess, "run", side_effect=run),
         ):
-            pipeline.process(self.work, lambda stage, **info: events.append((stage, info)))
+            def process(job, p):
+                pipeline.process(self.work, lambda stage, **info: events.append((stage, info)), p)
+
+            pool.submit(process, self.work.name).result(5)
         self.assertEqual(self.merges[0], ("pruned.ply", 13))
         self.assertEqual(events[-2][0], "packing")
         self.assertEqual(events[-2][1]["profiles"][0]["id"], "lite")

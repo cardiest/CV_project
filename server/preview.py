@@ -69,6 +69,7 @@ def main():
         if args.host != "127.0.0.1":
             parser.error("Use the loopback listener with the frp TCP tunnel for HTTPS")
     install_site(app, dist, diagnostics=not tls)
+    app.state.preload_model = True
     config = uvicorn.Config(app, access_log=False, proxy_headers=False, timeout_keep_alive=25,
                             ssl_certfile=args.certfile, ssl_keyfile=args.keyfile)
     endpoints = [(args.host, args.port)]
